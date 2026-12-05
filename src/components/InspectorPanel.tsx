@@ -1,6 +1,7 @@
 import { CSSProperties, ChangeEvent, PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { normalizeHexColor } from "../lib/colors";
+import { createDefaultBubbleTail } from "../lib/project";
 import { Bubble, BubbleDirection, BubbleType, CropConfig, Panel, PanelImageLayer, PanelShape } from "../types";
 import { shouldPreserveImageTransparency } from "../lib/imageFormat";
 import {
@@ -25,6 +26,8 @@ import {
   resizeVisibleCropFromEdgeWithRatio
 } from "../lib/cropGeometry";
 import { getActivePage, useEditorStore } from "../lib/store";
+import NumberInput from "./NumberInput";
+import { usePanelBaseImage } from "./PanelPlaceholder";
 
 const containerClass =
   "studio-surface h-full overflow-auto p-4 text-[var(--text-primary)]";
@@ -314,15 +317,7 @@ function NumberField({
   return (
     <label className={fieldClass}>
       <span className={labelClass}>{label}</span>
-      <input
-        className={`${inputClass} max-w-36`}
-        type="number"
-        value={Number.isFinite(value) ? value : 0}
-        min={min}
-        max={max}
-        step={step}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
+      <NumberInput className={`${inputClass} max-w-36`} value={value} min={min} max={max} step={step} onChange={onChange} />
     </label>
   );
 }
@@ -737,10 +732,16 @@ function PanelInspector({ panel }: { panel: Panel }) {
   const updatePanelImageLayer = useEditorStore((state) => state.updatePanelImageLayer);
   const movePanelImageLayer = useEditorStore((state) => state.movePanelImageLayer);
   const removePanelImageLayer = useEditorStore((state) => state.removePanelImageLayer);
+  const setPanelPlaceholder = useEditorStore((state) => state.setPanelPlaceholder);
+  const removePanelBaseImage = useEditorStore((state) => state.removePanelBaseImage);
+  const activeLayerId = useEditorStore((state) => state.activeLayerId);
+  const setActiveLayer = useEditorStore((state) => state.setActiveLayer);
   const uploadingPanelId = useEditorStore((state) => state.busy.uploadingPanelId);
 
   const [cropModalOpen, setCropModalOpen] = useState(false);
   const localImageInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
+  const { missing: baseImageMissing } = usePanelBaseImage(panel);
   const panelRotation = normalizePanelRotation(panel.rotation);
   const panelShape = normalizePanelShape(panel.shape, panel.width);
   const isUploading = uploadingPanelId === panel.id;
@@ -764,6 +765,16 @@ function PanelInspector({ panel }: { panel: Panel }) {
     }
 
     void importLocalImagesToPanel(panel.id, files);
+    event.target.value = "";
+  };
+
+  const onReplacementImageSelected = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    if (files.length === 0) {
+      return;
+    }
+
+    void importLocalImagesToPanel(panel.id, files.slice(0, 1), { replaceBase: true });
     event.target.value = "";
   };
 
@@ -899,6 +910,37 @@ function PanelInspector({ panel }: { panel: Panel }) {
           multiple
           onChange={onLocalImagesSelected}
         />
+        <input ref={replaceImageInputRef} className="hidden" type="file" accept="image/*" onChange={onReplacementImageSelected} />
+
+        <label className="block space-y-1">
+          <span className={labelClass}>Placeholder Label</span>
+          <input
+            className={inputClass}
+            value={panel.placeholder ?? ""}
+            placeholder="e.g. Hero close-up, angry"
+            maxLength={200}
+            onChange={(event) => setPanelPlaceholder(panel.id, event.target.value)}
+          />
+          <span className="block text-xs text-[var(--text-secondary)]">
+            Shown inside the panel (and in exports) until an image is added, so you can plan pages before the art exists.
+          </span>
+        </label>
+
+        {baseImageMissing ? (
+          <div className="space-y-2 rounded-xl border border-[var(--danger)] px-3 py-2">
+            <p className="text-xs text-[var(--danger)]">
+              The base image file is missing. The panel shows a red placeholder until you replace or remove it.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button className={primaryButtonClass} disabled={isImageBusy} onClick={() => replaceImageInputRef.current?.click()}>
+                Replace Image
+              </button>
+              <button className={dangerButtonClass} disabled={isImageBusy} onClick={() => removePanelBaseImage(panel.id)}>
+                Remove
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -909,10 +951,28 @@ function PanelInspector({ panel }: { panel: Panel }) {
             {isUploading ? "Importing..." : "Add Image Layers"}
           </button>
 
-          {panel.image?.original ? (
-            <button className={buttonClass} disabled={isImageBusy} onClick={() => setCropModalOpen(true)}>
-              Crop Base Image
-            </button>
+          {panel.image?.original && !baseImageMissing ? (
+            <>
+              <button className={buttonClass} disabled={isImageBusy} onClick={() => setCropModalOpen(true)}>
+                Crop Base Image
+              </button>
+              <button
+                className={buttonClass}
+                disabled={isImageBusy}
+                onClick={() => replaceImageInputRef.current?.click()}
+                title="Swap the base image for another file. Image layers stay as they are."
+              >
+                Replace
+              </button>
+              <button
+                className={dangerButtonClass}
+                disabled={isImageBusy}
+                onClick={() => removePanelBaseImage(panel.id)}
+                title="Remove the base image. Image layers stay as they are."
+              >
+                Remove
+              </button>
+            </>
           ) : null}
         </div>
 
@@ -933,6 +993,9 @@ function PanelInspector({ panel }: { panel: Panel }) {
         {(panel.imageLayers?.length ?? 0) > 0 ? (
           <div className="space-y-2 border-t border-[var(--line-soft)] pt-3">
             <p className={labelClass}>Image Layers (topmost layer renders last)</p>
+            <p className="text-xs text-[var(--text-secondary)]">
+              To move a layer, double-click it on the canvas or press Move, then drag it. Press Esc when done.
+            </p>
             {panel.imageLayers?.map((layer, index) => (
               <PanelImageLayerControls
                 key={layer.id}
@@ -942,6 +1005,8 @@ function PanelInspector({ panel }: { panel: Panel }) {
                 onChange={(patch) => updatePanelImageLayer(panel.id, layer.id, patch)}
                 onMove={(direction) => movePanelImageLayer(panel.id, layer.id, direction)}
                 onRemove={() => removePanelImageLayer(panel.id, layer.id)}
+                active={activeLayerId === layer.id}
+                onToggleMove={() => setActiveLayer(activeLayerId === layer.id ? undefined : layer.id)}
               />
             ))}
           </div>
@@ -961,7 +1026,9 @@ function PanelImageLayerControls({
   total,
   onChange,
   onMove,
-  onRemove
+  onRemove,
+  active,
+  onToggleMove
 }: {
   layer: PanelImageLayer;
   index: number;
@@ -969,14 +1036,25 @@ function PanelImageLayerControls({
   onChange: (patch: Partial<Pick<PanelImageLayer, "x" | "y" | "scale" | "opacity">>) => void;
   onMove: (direction: "up" | "down") => void;
   onRemove: () => void;
+  active: boolean;
+  onToggleMove: () => void;
 }) {
   return (
-    <div className={`${sectionClass} space-y-2`}>
+    <div className={`${sectionClass} space-y-2 ${active ? "ring-2 ring-[var(--accent)]" : ""}`}>
       <div className="flex items-center justify-between gap-2">
         <span className="min-w-0 truncate text-xs font-medium text-[var(--text-primary)]" title={layer.name}>
           {index + 1}. {layer.name}
         </span>
         <div className="flex shrink-0 gap-1">
+          <button
+            className={getToggleButtonClass(active)}
+            type="button"
+            onClick={onToggleMove}
+            title={active ? "Stop moving this layer (Esc)" : "Move this layer by dragging it on the canvas"}
+            aria-pressed={active}
+          >
+            {active ? "Done" : "Move"}
+          </button>
           <button
             className={buttonClass}
             type="button"
@@ -1080,6 +1158,33 @@ function BubbleInspector({ bubble }: { bubble: Bubble }) {
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <span className={labelClass}>Speech Tail</span>
+            <button
+              type="button"
+              className={getToggleButtonClass(Boolean(bubble.tail))}
+              onClick={() => patch({ tail: bubble.tail ? undefined : createDefaultBubbleTail(bubble) })}
+              aria-pressed={Boolean(bubble.tail)}
+            >
+              {bubble.tail ? "On" : "Off"}
+            </button>
+          </div>
+          {bubble.tail ? (
+            <>
+              <NumberField
+                label="Tail Width"
+                value={bubble.tail.width}
+                min={4}
+                onChange={(value) => bubble.tail && patch({ tail: { ...bubble.tail, width: value } })}
+              />
+              <p className="text-xs text-[var(--text-secondary)]">Drag the blue dot on the canvas to point the tail at the speaker.</p>
+            </>
+          ) : (
+            <p className="text-xs text-[var(--text-secondary)]">Turn on to add a pointed tail that shows who is speaking.</p>
+          )}
         </div>
 
         <div className="space-y-1">

@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import CanvasEditor, { CanvasEditorHandle } from "./components/CanvasEditor";
 import InspectorPanel from "./components/InspectorPanel";
 import PageSidebar from "./components/PageSidebar";
+import ShortcutsDialog from "./components/ShortcutsDialog";
 import Toolbar from "./components/Toolbar";
-import { getActivePage, useEditorStore } from "./lib/store";
+import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "./lib/store";
 
 export default function App() {
   const project = useEditorStore((state) => state.project);
@@ -14,11 +15,32 @@ export default function App() {
   const undo = useEditorStore((state) => state.undo);
   const redo = useEditorStore((state) => state.redo);
   const deleteSelection = useEditorStore((state) => state.deleteSelection);
+  const copySelection = useEditorStore((state) => state.copySelection);
+  const pasteClipboard = useEditorStore((state) => state.pasteClipboard);
+  const duplicateSelection = useEditorStore((state) => state.duplicateSelection);
+  const nudgeSelection = useEditorStore((state) => state.nudgeSelection);
+  const saveProject = useEditorStore((state) => state.saveProject);
 
   const canvasEditorRef = useRef<CanvasEditorHandle | null>(null);
   const noticeBarRef = useRef<HTMLDivElement | null>(null);
   const activePageNumber = project.pages.findIndex((page) => page.id === project.activePageId) + 1;
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+
+  // Ask before closing or reloading the tab when there are unsaved changes.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!selectHasUnsavedChanges(useEditorStore.getState())) {
+        return;
+      }
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   const exportPng = useCallback(async (scope: "current" | "all") => {
     if (!canvasEditorRef.current) {
@@ -45,8 +67,9 @@ export default function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName.toLowerCase();
-      const editing = tag === "input" || tag === "textarea" || target?.isContentEditable;
-      if (editing) {
+      const editing = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
+      const inDialog = Boolean(target?.closest?.('[role="dialog"]'));
+      if (editing || inDialog || event.defaultPrevented) {
         return;
       }
 
@@ -68,16 +91,75 @@ export default function App() {
           redo();
           return;
         }
+
+        if (key === "s") {
+          event.preventDefault();
+          if (!useEditorStore.getState().busy.savingProject) {
+            void saveProject();
+          }
+          return;
+        }
+
+        if (key === "c") {
+          // Leave normal text copying alone when the user has selected text on the page.
+          if (window.getSelection()?.toString()) {
+            return;
+          }
+          event.preventDefault();
+          copySelection();
+          return;
+        }
+
+        if (key === "v") {
+          event.preventDefault();
+          pasteClipboard();
+          return;
+        }
+
+        if (key === "d") {
+          event.preventDefault();
+          duplicateSelection();
+          return;
+        }
+      }
+
+      if (commandPressed || event.altKey) {
+        return;
       }
 
       if (event.key === "Delete" || event.key === "Backspace") {
         deleteSelection();
+        return;
+      }
+
+      if (event.key === "Escape" && useEditorStore.getState().activeLayerId) {
+        useEditorStore.getState().setActiveLayer(undefined);
+        return;
+      }
+
+      if (event.key === "?") {
+        event.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+
+      const step = event.shiftKey ? 10 : 1;
+      const arrowMoves: Record<string, [number, number]> = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step]
+      };
+      const move = arrowMoves[event.key];
+      if (move && useEditorStore.getState().selection) {
+        event.preventDefault();
+        nudgeSelection(move[0], move[1]);
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deleteSelection, redo, undo]);
+  }, [copySelection, deleteSelection, duplicateSelection, nudgeSelection, pasteClipboard, redo, saveProject, undo]);
 
   useEffect(() => {
     if (typeof document === "undefined") {
@@ -114,7 +196,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <main className="mx-auto flex h-[calc(100vh-28px)] max-w-[1920px] min-w-0 flex-col gap-3 text-[var(--text-primary)]">
-        <Toolbar onExportPng={exportPng} onExportHtml={exportHtml} onExportPdf={exportPdf} />
+        <Toolbar onExportPng={exportPng} onExportHtml={exportHtml} onExportPdf={exportPdf} onShowShortcuts={openShortcuts} />
 
         <section className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[274px_minmax(740px,1fr)_400px]">
           <div className="min-h-0">
@@ -176,6 +258,7 @@ export default function App() {
           </div>
         </footer>
       </main>
+      <ShortcutsDialog open={shortcutsOpen} onClose={closeShortcuts} />
     </div>
   );
 }

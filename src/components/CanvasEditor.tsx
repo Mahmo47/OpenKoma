@@ -1,6 +1,6 @@
-import { type DragEvent, Fragment, forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { type DragEvent, Fragment, forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Konva from "konva";
-import { Circle, Ellipse, Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Text, Transformer } from "react-konva";
+import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Text, Transformer } from "react-konva";
 import useImage from "use-image";
 import { Bubble, Panel, PanelImageLayer as PanelImageLayerData } from "../types";
 import { shouldPreserveImageTransparency } from "../lib/imageFormat";
@@ -22,6 +22,8 @@ import {
 } from "../lib/panelGeometry";
 import { drawPanelPath, getPanelImageLayerLayout, getPanelImageLayout } from "../lib/panelRender";
 import { getActivePage, useEditorStore } from "../lib/store";
+import BubbleShape from "./BubbleShape";
+import { PanelPlaceholder, getPanelPlaceholderText, usePanelBaseImage } from "./PanelPlaceholder";
 
 type DraftRect = {
   x: number;
@@ -50,7 +52,7 @@ const ALL_TRANSFORMER_ANCHORS: string[] = [
 const BUBBLE_TRANSFORMER_ANCHORS: string[] = ["top-center", "middle-left", "middle-right", "bottom-center"];
 
 function formatFilename(projectName: string, ext: "png" | "pdf" | "html") {
-  const safe = projectName.trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "_") || "openkoma";
+  const safe = projectName.trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "_") || "panelcraft";
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   return `${safe}_${stamp}.${ext}`;
 }
@@ -84,8 +86,13 @@ function escapeHtml(value: string) {
   });
 }
 
+const MIN_ZOOM = 0.05;
+const MAX_ZOOM = 2;
+/** Space kept around the page when fitting it to the view (workspace padding plus a little air). */
+const FIT_MARGIN = 80;
+
 function clampZoom(value: number) {
-  return Math.min(1, Math.max(0.1, value));
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
 }
 
 function snapSize(value: number, minValue: number, step = 16) {
@@ -157,8 +164,12 @@ function PanelBorderShape({
 }
 
 function PanelImageLayer({ panel }: { panel: Panel }) {
-  const imageUrl = panel.image?.original ?? "";
-  const [image] = useImage(imageUrl, "anonymous");
+  const { image, missing } = usePanelBaseImage(panel);
+  const placeholderText = getPanelPlaceholderText(panel, missing);
+
+  if (placeholderText) {
+    return <PanelPlaceholder panel={panel} text={placeholderText} missing={missing} />;
+  }
 
   if (!image || !panel.image) {
     return null;
@@ -194,7 +205,7 @@ function PanelImageLayer({ panel }: { panel: Panel }) {
   );
 }
 
-function PanelOverlayImage({ panel, layer }: { panel: Panel; layer: PanelImageLayerData }) {
+function PanelOverlayImage({ panel, layer, active = false }: { panel: Panel; layer: PanelImageLayerData; active?: boolean }) {
   const [image] = useImage(layer.image.original, "anonymous");
 
   if (!image) {
@@ -228,9 +239,54 @@ function PanelOverlayImage({ panel, layer }: { panel: Panel; layer: PanelImageLa
         opacity={layer.opacity}
         listening={false}
       />
+      {active ? (
+        <Rect
+          x={imageLayout.x}
+          y={imageLayout.y}
+          width={imageLayout.width}
+          height={imageLayout.height}
+          stroke={SKEW_HANDLE_COLOR}
+          strokeWidth={2}
+          strokeScaleEnabled={false}
+          dash={[8, 5]}
+          listening={false}
+        />
+      ) : null}
     </Group>
   );
 }
+
+/** Topmost image layer whose box contains the point (in panel-local coordinates). */
+function findLayerAtPoint(panel: Panel, point: Point): PanelImageLayerData | undefined {
+  const layers = panel.imageLayers ?? [];
+  for (let index = layers.length - 1; index >= 0; index -= 1) {
+    const layer = layers[index];
+    const layout = getPanelImageLayerLayout(panel, layer, {
+      width: layer.image.naturalWidth ?? panel.width,
+      height: layer.image.naturalHeight ?? panel.height
+    });
+    if (
+      layout &&
+      point.x >= layout.x &&
+      point.x <= layout.x + layout.width &&
+      point.y >= layout.y &&
+      point.y <= layout.y + layout.height
+    ) {
+      return layer;
+    }
+  }
+  return undefined;
+}
+
+type LayerDrag = {
+  panelId: string;
+  layerId: string;
+  startPointer: Point;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+};
 
 function PanelSkewHandles({
   panel,
@@ -394,33 +450,6 @@ function PanelSkewHandles({
   );
 }
 
-function BubbleShape({ bubble }: { bubble: Bubble }) {
-  if (bubble.type === "circle") {
-    return (
-      <Ellipse
-        x={bubble.width / 2}
-        y={bubble.height / 2}
-        radiusX={bubble.width / 2}
-        radiusY={bubble.height / 2}
-        fill={bubble.background}
-        stroke={bubble.borderColor}
-        strokeWidth={bubble.borderWidth}
-      />
-    );
-  }
-
-  return (
-    <Rect
-      width={bubble.width}
-      height={bubble.height}
-      fill={bubble.background}
-      stroke={bubble.borderColor}
-      strokeWidth={bubble.borderWidth}
-      cornerRadius={bubble.type === "rounded" ? 30 : 8}
-    />
-  );
-}
-
 function toVerticalText(text: string) {
   return text
     .split("\n")
@@ -465,16 +494,25 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   const updateBubble = useEditorStore((state) => state.updateBubble);
   const createPanelFromRect = useEditorStore((state) => state.createPanelFromRect);
   const importLocalImagesToPanel = useEditorStore((state) => state.importLocalImagesToPanel);
+  const activeLayerId = useEditorStore((state) => state.activeLayerId);
+  const setActiveLayer = useEditorStore((state) => state.setActiveLayer);
+  const updatePanelImageLayer = useEditorStore((state) => state.updatePanelImageLayer);
 
   const stageRef = useRef<Konva.Stage | null>(null);
   const transformerRef = useRef<Konva.Transformer | null>(null);
   const [zoom, setZoom] = useState(0.27);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const zoomAnchorRef = useRef<{ pointerX: number; pointerY: number; contentX: number; contentY: number; ratio: number } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
   const [draftRect, setDraftRect] = useState<DraftRect | null>(null);
   const [draftStart, setDraftStart] = useState<{ x: number; y: number } | null>(null);
   const [panelDraft, setPanelDraft] = useState<{ panelId: string; patch: Partial<Panel> } | null>(null);
   const [dragOverPanelId, setDragOverPanelId] = useState<string | null>(null);
+  const [layerDrag, setLayerDrag] = useState<LayerDrag | null>(null);
+  const [tailDraft, setTailDraft] = useState<{ bubbleId: string; x: number; y: number } | null>(null);
+  const layerDragRef = useRef<LayerDrag | null>(null);
+  layerDragRef.current = layerDrag;
 
   const selectedNodeId = useMemo(() => {
     if (!selection) {
@@ -495,6 +533,77 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
 
     return activePage.panels.find((panel) => panel.id === selection.id);
   }, [activePage.panels, selection]);
+
+  // The panel whose image layer is being moved, if any.
+  const layerEditPanelId =
+    selection?.kind === "panel" && activeLayerId && selectedPanel?.imageLayers?.some((layer) => layer.id === activeLayerId)
+      ? selection.id
+      : null;
+
+  const getPanelLocalPointer = (panelId: string): Point | null => {
+    const stage = stageRef.current;
+    const node = stage?.findOne(`#panel-${panelId}`);
+    const pointer = stage?.getPointerPosition();
+    if (!node || !pointer) {
+      return null;
+    }
+    return node.getAbsoluteTransform().copy().invert().point(pointer);
+  };
+
+  const startLayerDrag = (panel: Panel) => {
+    const layer = panel.imageLayers?.find((entry) => entry.id === activeLayerId);
+    const pointer = getPanelLocalPointer(panel.id);
+    if (!layer || !pointer) {
+      return;
+    }
+    setLayerDrag({ panelId: panel.id, layerId: layer.id, startPointer: pointer, startX: layer.x, startY: layer.y, x: layer.x, y: layer.y });
+  };
+
+  // While a layer is being dragged, follow the mouse everywhere (also outside the canvas) and save on release.
+  const layerDragging = layerDrag !== null;
+  useEffect(() => {
+    if (!layerDragging) {
+      return;
+    }
+    const onMove = (event: MouseEvent) => {
+      const drag = layerDragRef.current;
+      const stage = stageRef.current;
+      if (!drag || !stage) {
+        return;
+      }
+      stage.setPointersPositions(event);
+      const pointer = getPanelLocalPointer(drag.panelId);
+      if (!pointer) {
+        return;
+      }
+      setLayerDrag({
+        ...drag,
+        x: Math.round(drag.startX + pointer.x - drag.startPointer.x),
+        y: Math.round(drag.startY + pointer.y - drag.startPointer.y)
+      });
+    };
+    const onUp = () => {
+      const drag = layerDragRef.current;
+      setLayerDrag(null);
+      if (drag && (drag.x !== drag.startX || drag.y !== drag.startY)) {
+        updatePanelImageLayer(drag.panelId, drag.layerId, { x: drag.x, y: drag.y });
+      }
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    // getPanelLocalPointer only reads refs, so it is safe to leave out of the dependencies.
+  }, [layerDragging, updatePanelImageLayer]);
+
+  const setStageCursor = (cursor: string) => {
+    const container = stageRef.current?.container();
+    if (container) {
+      container.style.cursor = cursor;
+    }
+  };
 
   const liveSnapEnabled =
     snapSizeTo16 &&
@@ -785,7 +894,8 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     const onBubble = Boolean(target?.findAncestor?.(".bubble-node", true));
     const onTransformer = Boolean(target?.findAncestor?.(".selection-transformer", true));
     const onSkewHandle = Boolean(target?.findAncestor?.(".panel-skew-handle", true) || target?.findAncestor?.(".panel-skew-overlay", true));
-    if (onPanel || onBubble || onTransformer || onSkewHandle) {
+    const onTailHandle = Boolean(target?.hasName?.("bubble-tail-handle"));
+    if (onPanel || onBubble || onTransformer || onSkewHandle || onTailHandle) {
       return;
     }
 
@@ -835,6 +945,68 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     setZoom((current) => clampZoom(current + delta));
   };
 
+  const fitToScreen = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container) {
+      return;
+    }
+    const availableWidth = container.clientWidth - FIT_MARGIN;
+    const availableHeight = container.clientHeight - FIT_MARGIN;
+    if (availableWidth <= 0 || availableHeight <= 0) {
+      return;
+    }
+    const next = Math.min(availableWidth / activePage.canvas.width, availableHeight / activePage.canvas.height);
+    setZoom(clampZoom(Math.floor(next * 100) / 100));
+  }, [activePage.canvas.height, activePage.canvas.width]);
+
+  // Fit the page into view on start and whenever the page size changes (before paint, so there is no zoom flicker).
+  useLayoutEffect(() => {
+    fitToScreen();
+  }, [fitToScreen]);
+
+  // Ctrl/Cmd + mouse wheel (or trackpad pinch) zooms around the mouse pointer.
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) {
+      return;
+    }
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) {
+        return;
+      }
+      event.preventDefault();
+      const rect = container.getBoundingClientRect();
+      const pointerX = event.clientX - rect.left;
+      const pointerY = event.clientY - rect.top;
+      const factor = Math.exp(-event.deltaY * 0.0015);
+      setZoom((current) => {
+        const next = clampZoom(current * factor);
+        zoomAnchorRef.current = {
+          pointerX,
+          pointerY,
+          contentX: container.scrollLeft + pointerX,
+          contentY: container.scrollTop + pointerY,
+          ratio: next / current
+        };
+        return next;
+      });
+    };
+    container.addEventListener("wheel", onWheel, { passive: false });
+    return () => container.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // Keep the point under the mouse in place after a wheel zoom.
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current;
+    const container = scrollContainerRef.current;
+    zoomAnchorRef.current = null;
+    if (!anchor || !container) {
+      return;
+    }
+    container.scrollLeft = anchor.contentX * anchor.ratio - anchor.pointerX;
+    container.scrollTop = anchor.contentY * anchor.ratio - anchor.pointerY;
+  }, [zoom]);
+
   const handleImageDragOver = (event: DragEvent<HTMLDivElement>) => {
     if (!Array.from(event.dataTransfer.types).includes("Files")) {
       return;
@@ -878,20 +1050,29 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     <div className="studio-surface flex h-full w-full min-h-0 flex-col overflow-hidden">
       <div className="shrink-0 border-b border-[var(--panel-border)] px-3 py-2">
         <div className="flex items-center justify-end gap-2">
+          <span className="mr-auto text-[11px] text-[var(--text-secondary)]">
+            {layerEditPanelId
+              ? "Moving image layer: drag inside the panel or use the arrow keys. Esc when done"
+              : manualPanelMode
+                ? "Draw mode: drag on an empty area to create a panel"
+                : "Tip: drag image files onto a panel. Double-click an image layer to move it"}
+          </span>
           <button
             type="button"
             className="studio-btn h-7 w-7 px-0 text-sm leading-none"
             onClick={() => adjustZoom(-0.05)}
-            title="Zoom Out"
-            aria-label="Zoom Out"
+            title="Zoom out"
+            aria-label="Zoom out"
           >
             -
           </button>
-          <label className="text-[11px] text-[var(--text-secondary)]">Zoom {Math.round(zoom * 100)}%</label>
+          <label className="w-[72px] text-[11px] text-[var(--text-secondary)]">Zoom {Math.round(zoom * 100)}%</label>
           <input
             type="range"
-            min={0.1}
-            max={1}
+            aria-label="Zoom"
+            title="Zoom (or hold Ctrl and use the mouse wheel)"
+            min={MIN_ZOOM}
+            max={MAX_ZOOM}
             step={0.01}
             value={zoom}
             onChange={(event) => setZoom(clampZoom(Number(event.target.value)))}
@@ -901,15 +1082,21 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             type="button"
             className="studio-btn h-7 w-7 px-0 text-sm leading-none"
             onClick={() => adjustZoom(0.05)}
-            title="Zoom In"
-            aria-label="Zoom In"
+            title="Zoom in"
+            aria-label="Zoom in"
           >
             +
+          </button>
+          <button type="button" className="studio-btn h-7 px-2 text-[11px]" onClick={fitToScreen} title="Fit the whole page in view">
+            Fit
+          </button>
+          <button type="button" className="studio-btn h-7 px-2 text-[11px]" onClick={() => setZoom(1)} title="Show the page at actual size">
+            100%
           </button>
         </div>
       </div>
 
-      <div className="min-h-0 overflow-auto">
+      <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-auto">
         <div className="studio-workspace min-w-fit p-6 lg:p-8">
           <div
             className="relative overflow-hidden rounded-xl border border-slate-300/90 bg-slate-100 shadow-[0_28px_70px_rgba(2,6,23,0.4)]"
@@ -942,7 +1129,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
               {activePage.panels.map((panel) => {
                 const selected = !isExporting && selection?.kind === "panel" && selection.id === panel.id;
                 const emphasized = selected || dragOverPanelId === panel.id;
-                const displayPanel =
+                const draftedPanel =
                   panelDraft?.panelId === panel.id
                     ? {
                         ...panel,
@@ -950,6 +1137,16 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                         shape: panelDraft.patch.shape ?? panel.shape
                       }
                     : panel;
+                const displayPanel =
+                  layerDrag?.panelId === panel.id
+                    ? {
+                        ...draftedPanel,
+                        imageLayers: draftedPanel.imageLayers?.map((layer) =>
+                          layer.id === layerDrag.layerId ? { ...layer, x: layerDrag.x, y: layerDrag.y } : layer
+                        )
+                      }
+                    : draftedPanel;
+                const editingLayer = layerEditPanelId === panel.id;
                 const transform = getPanelRenderTransform(displayPanel);
 
                 return (
@@ -964,7 +1161,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                       offsetX={transform.offsetX}
                       offsetY={transform.offsetY}
                       rotation={transform.rotation}
-                      draggable
+                      draggable={!editingLayer}
                       onClick={(event) => {
                         event.cancelBubble = true;
                         selectPanel(panel.id);
@@ -973,6 +1170,26 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                         event.cancelBubble = true;
                         selectPanel(panel.id);
                       }}
+                      onMouseDown={(event) => {
+                        if (editingLayer && event.evt.button === 0) {
+                          startLayerDrag(panel);
+                        }
+                      }}
+                      onDblClick={(event) => {
+                        event.cancelBubble = true;
+                        const pointer = getPanelLocalPointer(panel.id);
+                        const layer = pointer ? findLayerAtPoint(panel, pointer) : undefined;
+                        selectPanel(panel.id);
+                        if (layer) {
+                          setActiveLayer(layer.id);
+                        }
+                      }}
+                      onMouseEnter={() => {
+                        if (editingLayer) {
+                          setStageCursor("move");
+                        }
+                      }}
+                      onMouseLeave={() => setStageCursor("")}
                       onDragEnd={(event) => {
                         const nextWidth = snapSizeTo16 ? snapSize(panel.width, 24) : panel.width;
                         const nextHeight = snapSizeTo16 ? snapSize(panel.height, 24) : panel.height;
@@ -1005,7 +1222,12 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                       <PanelFillShape panel={displayPanel} />
                       <PanelImageLayer panel={displayPanel} />
                       {displayPanel.imageLayers?.map((layer) => (
-                        <PanelOverlayImage key={layer.id} panel={displayPanel} layer={layer} />
+                        <PanelOverlayImage
+                          key={layer.id}
+                          panel={displayPanel}
+                          layer={layer}
+                          active={editingLayer && !isExporting && layer.id === activeLayerId}
+                        />
                       ))}
                       <PanelBorderShape panel={displayPanel} selected={emphasized} />
                     </Group>
@@ -1029,7 +1251,11 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                 );
               })}
 
-              {activePage.bubbles.map((bubble) => {
+              {activePage.bubbles.map((storedBubble) => {
+                const bubble =
+                  tailDraft?.bubbleId === storedBubble.id && storedBubble.tail
+                    ? { ...storedBubble, tail: { ...storedBubble.tail, x: tailDraft.x, y: tailDraft.y } }
+                    : storedBubble;
                 const selected = !isExporting && selection?.kind === "bubble" && selection.id === bubble.id;
                 return (
                   <Group
@@ -1083,6 +1309,47 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                   </Group>
                 );
               })}
+
+              {(() => {
+                // Handle for pointing the selected speech bubble's tail.
+                if (isExporting || selection?.kind !== "bubble") {
+                  return null;
+                }
+                const bubble = activePage.bubbles.find((entry) => entry.id === selection.id);
+                if (!bubble?.tail) {
+                  return null;
+                }
+                const tip = tailDraft?.bubbleId === bubble.id ? tailDraft : bubble.tail;
+                const tail = bubble.tail;
+                return (
+                  <Circle
+                    name="bubble-tail-handle"
+                    x={bubble.x + tip.x}
+                    y={bubble.y + tip.y}
+                    radius={9 / zoom}
+                    strokeWidth={2}
+                    strokeScaleEnabled={false}
+                    fill="#dbeafe"
+                    stroke={SKEW_HANDLE_COLOR}
+                    hitStrokeWidth={12}
+                    draggable
+                    onMouseDown={(event) => {
+                      event.cancelBubble = true;
+                    }}
+                    onMouseEnter={() => setStageCursor("crosshair")}
+                    onMouseLeave={() => setStageCursor("")}
+                    onDragMove={(event) => {
+                      setTailDraft({ bubbleId: bubble.id, x: event.target.x() - bubble.x, y: event.target.y() - bubble.y });
+                    }}
+                    onDragEnd={(event) => {
+                      setTailDraft(null);
+                      updateBubble(bubble.id, {
+                        tail: { ...tail, x: Math.round(event.target.x() - bubble.x), y: Math.round(event.target.y() - bubble.y) }
+                      });
+                    }}
+                  />
+                );
+              })()}
 
               {draftRect && manualPanelMode && (
                 <Rect

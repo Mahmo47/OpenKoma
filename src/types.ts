@@ -55,12 +55,22 @@ export type Panel = {
   gap: number;
   image?: PanelImage;
   imageLayers?: PanelImageLayer[];
+  /** Visible label shown in the panel while it has no image, or when its image file is missing. */
+  placeholder?: string;
   parentId?: string;
 };
 
 export type BubbleType = "rect" | "rounded" | "circle";
 
 export type BubbleDirection = "horizontal" | "vertical";
+
+/** Speech bubble tail. The tip is relative to the text box's top-left corner. */
+export type BubbleTail = {
+  x: number;
+  y: number;
+  /** Width of the tail where it leaves the bubble. */
+  width: number;
+};
 
 export type Bubble = {
   id: string;
@@ -77,6 +87,7 @@ export type Bubble = {
   background: string;
   borderColor: string;
   borderWidth: number;
+  tail?: BubbleTail;
 };
 
 export type ProjectPage = {

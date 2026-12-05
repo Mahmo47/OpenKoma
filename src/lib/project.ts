@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
-import { Bubble, BubbleType, CanvasConfig, CanvasPreset, Panel, Project, ProjectPage } from "../types";
+import { Bubble, BubbleTail, BubbleType, CanvasConfig, CanvasPreset, Panel, Project, ProjectPage } from "../types";
 import { DEFAULT_BUBBLE_TEXT_COLOR, normalizeHexColor } from "./colors";
 import { normalizePanelRotation, normalizePanelShape, RECT_PANEL_SHAPE } from "./panelGeometry";
 
@@ -57,6 +57,7 @@ export function createPanel(input: Pick<Panel, "x" | "y" | "width" | "height"> &
     gap: input.gap ?? DEFAULT_PANEL_STYLE.gap,
     image: input.image,
     imageLayers: input.imageLayers,
+    placeholder: typeof input.placeholder === "string" && input.placeholder.trim() ? input.placeholder : undefined,
     parentId: input.parentId
   };
 }
@@ -87,7 +88,25 @@ export function createBubble(type: BubbleType = "rect", input: Partial<Bubble> =
     textColor: normalizeHexColor(input.textColor, DEFAULT_BUBBLE_TEXT_COLOR),
     background: input.background ?? "#ffffff",
     borderColor: input.borderColor ?? "#111827",
-    borderWidth: Math.max(0, safeBorderWidth)
+    borderWidth: Math.max(0, safeBorderWidth),
+    tail: sanitizeBubbleTail(input.tail)
+  };
+}
+
+function sanitizeBubbleTail(tail: Partial<BubbleTail> | undefined): BubbleTail | undefined {
+  if (!tail || !Number.isFinite(tail.x) || !Number.isFinite(tail.y)) {
+    return undefined;
+  }
+  const width = typeof tail.width === "number" && Number.isFinite(tail.width) ? tail.width : 60;
+  return { x: tail.x as number, y: tail.y as number, width: Math.max(4, width) };
+}
+
+/** A tail pointing down and slightly left from the bubble, like a character speaking below it. */
+export function createDefaultBubbleTail(bubble: Pick<Bubble, "width" | "height">): BubbleTail {
+  return {
+    x: Math.round(bubble.width * 0.3),
+    y: Math.round(bubble.height + Math.max(60, bubble.height * 0.5)),
+    width: Math.round(Math.max(24, Math.min(bubble.width, bubble.height) * 0.45))
   };
 }
 

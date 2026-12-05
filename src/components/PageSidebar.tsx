@@ -1,11 +1,13 @@
 import { useMemo } from "react";
-import { Ellipse, Group, Image as KonvaImage, Layer, Rect, Shape, Stage, Text } from "react-konva";
+import { Group, Image as KonvaImage, Layer, Rect, Shape, Stage, Text } from "react-konva";
 import useImage from "use-image";
-import { Bubble, Panel, PanelImageLayer as PanelImageLayerData, ProjectPage } from "../types";
+import { Panel, PanelImageLayer as PanelImageLayerData, ProjectPage } from "../types";
 import { shouldPreserveImageTransparency } from "../lib/imageFormat";
 import { getPanelRenderTransform } from "../lib/panelGeometry";
 import { drawPanelPath, getPanelImageLayerLayout, getPanelImageLayout } from "../lib/panelRender";
 import { useEditorStore } from "../lib/store";
+import BubbleShape from "./BubbleShape";
+import { PanelPlaceholder, getPanelPlaceholderText, usePanelBaseImage } from "./PanelPlaceholder";
 
 const buttonClass =
   "studio-btn h-8 px-2.5 text-xs tracking-[0.01em] disabled:cursor-not-allowed disabled:opacity-40";
@@ -55,8 +57,12 @@ function toVerticalText(text: string) {
 }
 
 function PreviewPanelImage({ panel }: { panel: Panel }) {
-  const imageUrl = panel.image?.original ?? "";
-  const [image] = useImage(imageUrl, "anonymous");
+  const { image, missing } = usePanelBaseImage(panel);
+  const placeholderText = getPanelPlaceholderText(panel, missing);
+
+  if (placeholderText) {
+    return <PanelPlaceholder panel={panel} text={placeholderText} missing={missing} />;
+  }
 
   if (!image || !panel.image) {
     return null;
@@ -130,34 +136,6 @@ function PreviewPanelOverlayImage({ panel, layer }: { panel: Panel; layer: Panel
   );
 }
 
-function PreviewBubbleShape({ bubble }: { bubble: Bubble }) {
-  if (bubble.type === "circle") {
-    return (
-      <Ellipse
-        x={bubble.width / 2}
-        y={bubble.height / 2}
-        radiusX={bubble.width / 2}
-        radiusY={bubble.height / 2}
-        fill={bubble.background}
-        stroke={bubble.borderColor}
-        strokeWidth={bubble.borderWidth}
-        listening={false}
-      />
-    );
-  }
-
-  return (
-    <Rect
-      width={bubble.width}
-      height={bubble.height}
-      fill={bubble.background}
-      stroke={bubble.borderColor}
-      strokeWidth={bubble.borderWidth}
-      cornerRadius={bubble.type === "rounded" ? 30 : 8}
-      listening={false}
-    />
-  );
-}
 
 function PageMiniPreview({ page }: { page: ProjectPage }) {
   const preview = useMemo(() => {
@@ -212,7 +190,7 @@ function PageMiniPreview({ page }: { page: ProjectPage }) {
 
           {page.bubbles.map((bubble) => (
             <Group key={bubble.id} x={bubble.x} y={bubble.y} width={bubble.width} height={bubble.height} listening={false}>
-              <PreviewBubbleShape bubble={bubble} />
+              <BubbleShape bubble={bubble} />
               <Text
                 x={10}
                 y={10}

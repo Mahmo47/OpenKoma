@@ -1,182 +1,175 @@
-# OpenKoma
+# PanelCraft
 
-OpenKoma is a local manga panel editor designed to quickly assemble images into comic pages, making it especially useful for AIGC comic workflows.
+PanelCraft (formerly OpenKoma) is a local manga panel editor for quickly assembling images into comic pages. It is especially useful for AI-assisted comic workflows: if you already have character art, backgrounds, and dialogue, PanelCraft helps you lay them out into pages fast.
 
-If you already have character art, backgrounds, and dialogue assets, OpenKoma helps you arrange them into manga pages faster.
+Everything runs in your browser. Nothing is uploaded anywhere.
+
+**Live demo:** https://mahmo47.github.io/OpenKoma/
+
+![Manga layout](docs/sub.jpg)
 
 ## Features
 
-- True skewed panels: supports rectangles, parallelograms, and trapezoids—not merely rotated rectangles.
-- Non-destructive cropping: the original image is always preserved, and the display is controlled entirely by crop parameters.
-- Image layers: add multiple images to a panel by selecting files or dragging them onto it; adjust layer position, scale, opacity, and stacking order.
-- Crop shapes follow the panel: manually adjusted crop frames match the panel's actual geometry.
-- Transparent image support: preserves alpha channels from local PNG, WebP, GIF, SVG, and AVIF files.
-- Multi-page workflow: supports adding pages, sorting pages, and exporting PDFs in page order.
-- Local-first storage: supports directory-based projects as well as `.openkoma.json` file import and export.
-- Save Project updates an imported JSON file when the browser grants write access; Save As → JSON remains a separate export.
-- Incremental undo and redo: editing history uses JSON Patch records, suitable for frequent iterative adjustments.
-- Speech bubble system: supports rectangular, rounded, and circular bubbles, plus horizontal and vertical text and configurable borders.
+### Panels and layout
 
-## Screenshots
+- **True skewed panels:** rectangles, parallelograms, and trapezoids, not just rotated rectangles
+- Split the page into a grid, subdivide a selected panel, or draw panels by dragging
+- Drag corners to skew a panel and edge midpoints to move a single edge
+- Rotate panels with 5-degree snapping
+- Set corner radius and border width for all panels at once
+- Optional 16 px size snapping for downstream image tools
 
-### Manga Layout
+### Images
 
-![sub](docs/sub.jpg)
+- Import local images by file picker or by dragging them onto a panel
+- Images fill the panel without stretching (`cover` fit)
+- **Non-destructive cropping:** the original image is always kept; crop frames follow the panel's real shape
+- Multiple image layers per panel, each with its own position, scale, opacity, and order
+- **Drag image layers on the canvas:** double-click a layer (or press Move in the Inspector), then drag it or use the arrow keys; Esc when done
+- Transparency is kept for PNG, WebP, GIF, SVG, and AVIF files
 
-### Semi-transparent Images
+### Placeholders
 
-![trans](docs/trans.jpg)
-
-### Skewed Panels
-
-![skew](docs/skew.jpg)
-
-![split](docs/split.jpg)
+- Give any panel a **placeholder label** (for example "Hero close-up, angry") to plan pages before the art exists
+- The label shows as a grey hatched box on the canvas, in page thumbnails, and in exports, until you add an image
+- If a project's image file is missing, the panel shows a **red placeholder** with the file name, and the Inspector offers Replace and Remove buttons
 
 ### Text
 
-![text](docs/text.jpg)
+- Rectangular, rounded, and circular text boxes
+- **Speech bubble tails:** turn on Speech Tail in the Inspector and drag the blue dot to point at the speaker
+- Horizontal and vertical text
+- Transparent or white background, adjustable border, font, size, and color
+- Recently used text colors for quick reuse
 
-### Editor Interface
+### Pages, saving, and export
 
-![edit](docs/edit.jpg)
+- Multiple pages with thumbnails; add, delete, and reorder
+- Save a project as a folder (`project.json`, `history.log`, and `images/`) or as a single `.panelcraft.json` file (older `.openkoma.json` files still open)
+- Save Project writes back to an imported JSON file when the browser allows it
+- Export PNG (current page or all pages), PDF (all pages in order), or standalone HTML
+- The editor's blue selection outline is hidden in exports
 
-## Current Features
+### Editing
 
-### Panels and Layout
+- Undo and redo for every change, saved with the project
+- Copy, paste, and duplicate panels and text boxes
+- Move the selection with the arrow keys
+- Number fields let you type freely; minimums are applied when you press Enter or leave the field
+- Zoom with Ctrl + mouse wheel, or use Fit and 100%
+- A dot on Save Project shows unsaved changes, and the browser asks before closing a tab with unsaved work
+- Light and dark themes
+- Message history in the status bar
 
-- Create default panels
-- Split the full page into a grid
-- Subdivide a selected panel
-- Create panels by dragging manually
-- Rotate panels with 5-degree snapping
-- Adjust panel corners to create trapezoids or parallelograms by dragging inward or outward
-- Move individual panel edges with midpoint handles
-- Set the corner radius and border width for all panels at once
-- Optionally snap dimensions to multiples of 16 for compatibility with downstream image workflows
+## Keyboard shortcuts
 
-### Images and Cropping
+Press `?` in the app to see this list. On macOS, use `Cmd` instead of `Ctrl`.
 
-- Imports local images only as panel assets
-- Fits images to panels using proportional `cover` behavior to prevent stretching
-- Supports direct display of transparent images
-- Add multiple images to one panel with multi-file import or canvas drag-and-drop
-- Adjust overlay layer offsets, scale, opacity, and order; remove layers individually
-- Non-destructive cropping: re-enter crop mode at any time without modifying the original
-- Manual crop frames match the panel's actual shape instead of assuming a rectangle
-- Recalculates crop parameters when panel dimensions or aspect ratios change, preserving the image center where possible
+| Keys | Action |
+| --- | --- |
+| `Ctrl + Z` | Undo |
+| `Ctrl + Shift + Z` or `Ctrl + Y` | Redo |
+| `Ctrl + S` | Save project |
+| `Ctrl + C` / `Ctrl + V` | Copy / paste the selected panel or text box |
+| `Ctrl + D` | Duplicate the selection |
+| `Delete` or `Backspace` | Delete the selection |
+| Arrow keys | Move the selection 1 px (hold `Shift` for 10 px) |
+| Double-click an image layer | Move that layer by dragging or with the arrow keys |
+| `Esc` | Stop moving the image layer |
+| `Ctrl + mouse wheel` | Zoom the canvas |
 
-### Text and Annotations
+## Screenshots
 
-- Add text objects
-- Supports rectangular, rounded, and circular bubbles
-- Bubble backgrounds can be transparent or solid white
-- Adjustable border width, border color, font, and font size
-- Supports horizontal and vertical text
-- Text is rendered directly with Konva and is preserved during export
+### Semi-transparent images
 
-### Pages and Export
+![Semi-transparent images](docs/trans.jpg)
 
-- Sidebar management for multiple pages
-- Add, delete, and reorder pages
-- Export the current page as PNG
-- Export the complete document as PDF in page order
-- Save As options for PNG, standalone HTML, or editable JSON, with a choice of current page or all pages for visual exports
-- Import JSON and save changes back to the imported file in browsers that support writable file access
-- Automatically hide the selected panel's blue editing outline during export
+### Skewed panels
 
-### Editor Capabilities
+![Skewed panels](docs/skew.jpg)
 
-- Undo and redo
-- Keyboard shortcuts: `Cmd/Ctrl + Z`, `Cmd/Ctrl + Shift + Z`, and `Ctrl + Y`
-- Light and dark theme switching
-- Page thumbnails
-- Local message history and status notifications
+![Split panels](docs/split.jpg)
 
-## Quick Start
+### Text
 
-### Requirements
+![Text](docs/text.jpg)
 
-- Node.js 18+
-- npm 9+
+### Editor interface
 
-### Install Dependencies
+![Editor interface](docs/edit.jpg)
+
+## Quick start
+
+Requirements: Node.js 18+ and npm 9+.
 
 ```bash
 npm install
-```
-
-### Leave Flatpak environment
-
-'''bash
-flatpak-spawn --host /bin/bash
-'''
-
-### Start the Development Environment
-
-```bash
 npm run dev
 ```
 
-Default address: `http://localhost:5173`
+Then open `http://localhost:5173`.
 
-## Development Roadmap
+To build a static version (output in `dist/`):
 
-This roadmap is organized around completed milestones and upcoming areas for improvement, so it reflects the project's actual evolution rather than a wish list.
+```bash
+npm run build
+npm run preview
+```
 
-### Completed Milestones
+Folder saving uses the File System Access API, which works in Chromium-based browsers (Chrome, Edge, Brave). In other browsers, projects are saved and loaded as single `.panelcraft.json` files.
 
-#### Phase 1: Editor Foundation (2026-04-05)
+### Troubleshooting
 
-- Established the React + TypeScript + Zustand + Konva frontend architecture
-- Implemented the basic canvas, panel objects, selection state, and property inspector
-- Completed project-level state management and core interaction loops
+If you run the commands from an editor installed as a Flatpak (for example VS Code) and `npm` is not found, open a host shell first:
 
-#### Phase 2: Local Image Import and Non-destructive Cropping (2026-04-05)
+```bash
+flatpak-spawn --host /bin/bash
+```
 
-- Added support for importing local images into panels
-- Established the non-destructive `panel.image.original + panel.image.crop` model
-- Changed image display to proportional `cover` behavior to avoid distortion
-- Updated manual cropping from redrawing the frame to editing the crop frame directly
+## Project structure
 
-#### Phase 3: History and Export (2026-04-05)
+```text
+src/
+  App.tsx                    Layout and keyboard shortcuts
+  components/
+    CanvasEditor.tsx         Konva canvas, zoom, and export
+    InspectorPanel.tsx       Properties for the selected panel or text box
+    PageSidebar.tsx          Page list and thumbnails
+    PanelPlaceholder.tsx     Placeholder and missing-image drawing
+    ShortcutsDialog.tsx      Keyboard shortcut list
+    Toolbar.tsx              Top bar and tool drawers
+  lib/
+    store.ts                 Zustand store: project state, history, save and load
+    panelGeometry.ts         Skewed panel math
+    cropGeometry.ts          Crop frame math
+    imageImport.ts           Loading local image files
+    project.ts               Default pages, panels, and text boxes
+```
 
-- Implemented undo and redo
-- Transitioned from full snapshot history to incremental JSON Patch history
-- Added PNG and PDF export
-- Continued aligning export rendering with canvas editing rendering
+## Roadmap
 
-#### Phase 4: Multi-page Workflow (2026-04-05)
+### Done
 
-- Extended the data model from a single page to multiple pages
-- Added the page sidebar, thumbnail previews, and page sorting
-- Added support for ordered PDF output
-- Updated toolbar, inspector, and export logic to operate on the active page
+- **Editor foundation:** React, TypeScript, Zustand, and Konva; canvas, panels, selection, and inspector
+- **Images and cropping:** local image import, non-destructive crop model, `cover` fit, direct crop-frame editing
+- **History and export:** incremental JSON Patch undo/redo, PNG and PDF export
+- **Multi-page workflow:** page sidebar, thumbnails, reordering, ordered PDF output
+- **Skewed panels:** real parallelograms and trapezoids, corner and edge handles, crop frames that follow the shape
+- **Text system:** rectangular, rounded, and circular text boxes with horizontal and vertical text
+- **Local-first:** removed external AI services and the built-in server
+- **Editing polish:** copy/paste, arrow-key nudging, zoom to fit, shortcuts list, unsaved-changes warning, panel placeholders, draggable image layers, speech bubble tails
 
-#### Phase 5: Skewed Panels and Geometric Consistency (2026-04-05 ~ 2026-04-07)
+### Ideas
 
-- Upgraded panels from ordinary rectangles to genuinely skewed shapes
-- Added parallelogram and trapezoid support instead of simulating skew through rotation
-- Improved corner and edge-midpoint handles for direct editing of real boundaries
-- Aligned manual crop frames with panel geometry, resolving repeated dimension and rendering issues
-- Fixed hit-area problems with transparent images so imported transparent assets could still be selected reliably
+- Snapping guides when moving panels
+- Selecting and moving several items at once
 
-#### Phase 6: Text System and Local-first Refinement (2026-04-07)
-
-- Narrowed the general object capability into a more focused text capability
-- Added rectangular, rounded, and circular bubbles with horizontal and vertical text
-- Added bubbles with transparent or solid-white backgrounds
-- Removed external AI services, the built-in server, and remote API dependencies
-- Refocused the project as a fully local manga panel editor
-
-## Who Is It For?
-
-OpenKoma is especially useful for:
+## Who is it for?
 
 - Creators who already have assets and want to assemble manga pages quickly
-- Manga and webtoon workflows that require extensive panel-shape and crop adjustments
-- Personal creative environments that require project files to remain fully local
-- Users who want a lightweight editor that understands panel geometry better than a typical image-layout tool
+- Manga and webtoon workflows with lots of panel-shape and crop adjustments
+- People who want their project files to stay fully local
+- Anyone who wants an editor that understands panel geometry better than a general image-layout tool
 
 ## License
 

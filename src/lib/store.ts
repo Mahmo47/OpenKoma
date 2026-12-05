@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import { applyPatch, compare, type Operation } from "fast-json-patch";
-import { uploadLocalImage } from "./api";
+import { uploadLocalImage } from "./imageImport";
 import {
   DEFAULT_BUBBLE_TEXT_COLOR,
   mergeRecentHexColors,
@@ -63,6 +63,11 @@ type EditorStore = {
   snapSizeTo16: boolean;
   historyPast: HistoryEntry[];
   historyFuture: HistoryEntry[];
+  /** The newest history entry at the last save or load. If it differs from the current one, there are unsaved changes. */
+  savedHistoryMarker: HistoryEntry | null;
+  clipboard?: ClipboardItem;
+  /** Image layer of the selected panel that is being moved on the canvas (drag or arrow keys). */
+  activeLayerId?: string;
   noticeHistory: NoticeEntry[];
   busy: {
     uploadingPanelId?: string;
@@ -96,6 +101,11 @@ type EditorStore = {
   selectBubble: (id: string) => void;
   clearSelection: () => void;
   deleteSelection: () => void;
+  copySelection: () => void;
+  pasteClipboard: () => void;
+  duplicateSelection: () => void;
+  nudgeSelection: (dx: number, dy: number) => void;
+  setActiveLayer: (layerId?: string) => void;
 
   updatePanel: (id: string, patch: Partial<Panel>) => void;
   updateBubble: (id: string, patch: Partial<Bubble>) => void;
@@ -105,9 +115,12 @@ type EditorStore = {
   toggleManualPanelMode: (enabled?: boolean) => void;
   toggleSnapSizeTo16: (enabled?: boolean) => void;
 
+  setPanelPlaceholder: (id: string, placeholder: string) => void;
+  removePanelBaseImage: (id: string) => void;
+
   setPanelCrop: (id: string, crop: CropConfig) => void;
   resetPanelCrop: (id: string) => void;
-  importLocalImagesToPanel: (id: string, files: File[]) => Promise<void>;
+  importLocalImagesToPanel: (id: string, files: File[], options?: { replaceBase?: boolean }) => Promise<void>;
   updatePanelImageLayer: (id: string, layerId: string, patch: Partial<Pick<PanelImageLayer, "x" | "y" | "scale" | "opacity">>) => void;
   movePanelImageLayer: (id: string, layerId: string, direction: "up" | "down") => void;
   removePanelImageLayer: (id: string, layerId: string) => void;
@@ -118,6 +131,8 @@ type EditorStore = {
   importProjectJson: () => Promise<void>;
   loadProject: () => Promise<void>;
 };
+
+type ClipboardItem = { kind: "panel"; panel: Panel; pasteCount: number } | { kind: "bubble"; bubble: Bubble; pasteCount: number };
 
 type EditorStoreSetter = (partial: Partial<EditorStore> | ((state: EditorStore) => Partial<EditorStore>)) => void;
 type EditorStoreGetter = () => EditorStore;
@@ -170,7 +185,7 @@ type NormalizedLoadedState = {
 };
 
 type PersistedProjectDocumentV2 = {
-  format: "openkoma-project";
+  format: "panelcraft-project";
   version: number;
   savedAt: string;
   layout: Project;
@@ -182,14 +197,14 @@ type PersistedProjectDocumentV2 = {
 };
 
 type PersistedProjectLayoutDocument = {
-  format: "openkoma-project";
+  format: "panelcraft-project";
   version: number;
   savedAt: string;
   layout: Project;
 };
 
 type PersistedHistoryLogDocument = {
-  format: "openkoma-history-log";
+  format: "panelcraft-history-log";
   version: number;
   savedAt: string;
   history: {
@@ -201,15 +216,20 @@ type PersistedHistoryLogDocument = {
 
 const HISTORY_LIMIT = 80;
 const NOTICE_HISTORY_LIMIT = 300;
-const PROJECT_FILE_FORMAT = "openkoma-project";
+const PROJECT_FILE_FORMAT = "panelcraft-project";
+/** Format name used before the app was renamed from OpenKoma; still accepted when loading. */
+const LEGACY_PROJECT_FILE_FORMAT = "openkoma-project";
 const PROJECT_FILE_VERSION = 6;
-const HISTORY_LOG_FORMAT = "openkoma-history-log";
+const HISTORY_LOG_FORMAT = "panelcraft-history-log";
 const HISTORY_LOG_VERSION = 1;
 const PROJECT_JSON_FILENAME = "project.json";
 const HISTORY_LOG_FILENAME = "history.log";
-const PROJECT_JSON_EXPORT_SUFFIX = ".openkoma.json";
-const THEME_STORAGE_KEY = "openkoma-theme-mode";
-const RECENT_TEXT_COLORS_STORAGE_KEY = "openkoma-recent-text-colors";
+const PROJECT_JSON_EXPORT_SUFFIX = ".panelcraft.json";
+const THEME_STORAGE_KEY = "panelcraft-theme-mode";
+const RECENT_TEXT_COLORS_STORAGE_KEY = "panelcraft-recent-text-colors";
+// Keys from before the rename, read once so settings carry over.
+const LEGACY_THEME_STORAGE_KEY = "openkoma-theme-mode";
+const LEGACY_RECENT_TEXT_COLORS_STORAGE_KEY = "openkoma-recent-text-colors";
 
 type ProjectDirectoryPickerWindow = Window & {
   showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle>;
@@ -221,6 +241,15 @@ type ProjectJsonFilePickerWindow = Window & {
     types?: Array<{ description: string; accept: Record<string, string[]> }>;
   }) => Promise<FileSystemFileHandle[]>;
 };
+
+function getHistoryMarker(historyPast: HistoryEntry[]): HistoryEntry | null {
+  return historyPast[historyPast.length - 1] ?? null;
+}
+
+/** True when the project changed since it was last saved or loaded. */
+export function selectHasUnsavedChanges(state: Pick<EditorStore, "historyPast" | "savedHistoryMarker">): boolean {
+  return getHistoryMarker(state.historyPast) !== state.savedHistoryMarker;
+}
 
 function cloneProject(project: Project): Project {
   return structuredClone(project);
@@ -259,7 +288,9 @@ function getInitialThemeMode(): ThemeMode {
   }
 
   try {
-    const stored = normalizeThemeMode(window.localStorage.getItem(THEME_STORAGE_KEY));
+    const stored = normalizeThemeMode(
+      window.localStorage.getItem(THEME_STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY)
+    );
     if (stored) {
       return stored;
     }
@@ -292,7 +323,9 @@ function getInitialRecentTextColors(): string[] {
   }
 
   try {
-    const stored = window.localStorage.getItem(RECENT_TEXT_COLORS_STORAGE_KEY);
+    const stored =
+      window.localStorage.getItem(RECENT_TEXT_COLORS_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_RECENT_TEXT_COLORS_STORAGE_KEY);
     if (!stored) {
       return [DEFAULT_BUBBLE_TEXT_COLOR];
     }
@@ -347,7 +380,7 @@ async function pickProjectDirectory(): Promise<FileSystemDirectoryHandle | null>
 
 function sanitizeDownloadFilename(value: string): string {
   const sanitized = sanitizeFilenameSegment(value);
-  return sanitized || "openkoma-project";
+  return sanitized || "panelcraft-project";
 }
 
 function createProjectDownloadFilename(projectName: string): string {
@@ -385,7 +418,7 @@ async function pickProjectJsonFile(): Promise<{ file: File; handle?: FileSystemF
     try {
       const [handle] = await picker.call(window, {
         multiple: false,
-        types: [{ description: "OpenKoma project", accept: { "application/json": [".json"] } }]
+        types: [{ description: "PanelCraft project", accept: { "application/json": [".json"] } }]
       });
       return handle ? { file: await handle.getFile(), handle } : null;
     } catch (error) {
@@ -466,6 +499,7 @@ async function loadProjectJsonFromFile(set: EditorStoreSetter, get: EditorStoreG
     },
     historyPast: normalized.historyPast,
     historyFuture: normalized.historyFuture,
+    savedHistoryMarker: getHistoryMarker(normalized.historyPast),
     recentTextColors: nextRecentTextColors,
     noticeHistory: nextNoticeHistory,
     selection: undefined,
@@ -927,6 +961,7 @@ function normalizeLoadedState(raw: unknown): NormalizedLoadedState | null {
   const stored = raw as StoredProjectDocument;
   const hasV2Envelope =
     stored.format === PROJECT_FILE_FORMAT ||
+    stored.format === LEGACY_PROJECT_FILE_FORMAT ||
     "layout" in stored ||
     "history" in stored ||
     "memories" in stored ||
@@ -1225,17 +1260,48 @@ async function rebindRuntimeAssetRefsFromDirectory(
   };
 }
 
+const HISTORY_MERGE_WINDOW_MS = 1000;
+let lastMergeableHistory: { entry: HistoryEntry; key: string; time: number } | null = null;
+
+/**
+ * Adds an undo step. When `mergeKey` matches the previous step and it happened less than a second ago,
+ * the two steps are combined, so typing a label or tapping arrow keys becomes one undo step instead of many.
+ */
 function withHistory(
   state: Pick<EditorStore, "project" | "historyPast" | "noticeHistory">,
   nextProject: Project,
-  message?: string
+  message?: string,
+  mergeKey?: string
 ) {
-  const entry = createHistoryEntry(state.project, nextProject, message);
+  const now = Date.now();
+  const previousEntry = state.historyPast[state.historyPast.length - 1];
+  const canMerge =
+    mergeKey !== undefined &&
+    previousEntry !== undefined &&
+    lastMergeableHistory !== null &&
+    lastMergeableHistory.entry === previousEntry &&
+    lastMergeableHistory.key === mergeKey &&
+    now - lastMergeableHistory.time < HISTORY_MERGE_WINDOW_MS;
+
+  const baseProject = canMerge ? applyHistory(state.project, previousEntry.backward) : state.project;
+  const basePast = canMerge ? state.historyPast.slice(0, -1) : state.historyPast;
+  const entry = createHistoryEntry(baseProject, nextProject, message);
   if (!entry) {
+    if (canMerge) {
+      // The merged edits cancel out (e.g. nudged left then right): drop the step entirely.
+      lastMergeableHistory = null;
+      return {
+        project: nextProject,
+        historyPast: basePast,
+        historyFuture: [] as HistoryEntry[]
+      };
+    }
     return null;
   }
 
-  const nextPast = [...state.historyPast, entry];
+  lastMergeableHistory = mergeKey !== undefined ? { entry, key: mergeKey, time: now } : null;
+
+  const nextPast = [...basePast, entry];
   if (nextPast.length > HISTORY_LIMIT) {
     nextPast.shift();
   }
@@ -1244,7 +1310,8 @@ function withHistory(
     project: nextProject,
     historyPast: nextPast,
     historyFuture: [] as HistoryEntry[],
-    ...withNotice(state, entry.message)
+    // A merged step already logged its message, so only log the first one.
+    ...(canMerge ? {} : withNotice(state, entry.message))
   };
 }
 
@@ -1277,6 +1344,10 @@ function describePanelPatch(patch: Partial<Panel>): string {
 }
 
 function describeBubblePatch(patch: Partial<Bubble>): string {
+  if ("tail" in patch) {
+    return patch.tail ? "Adjusted speech bubble tail" : "Removed speech bubble tail";
+  }
+
   if ("text" in patch) {
     return "Edited text content";
   }
@@ -1390,6 +1461,7 @@ function sanitizePanel(panel: Panel): Panel {
     imageLayers: Array.isArray(panel.imageLayers)
       ? panel.imageLayers.map((layer) => sanitizePanelImageLayer(layer)).filter((layer): layer is PanelImageLayer => Boolean(layer))
       : [],
+    placeholder: typeof panel.placeholder === "string" ? panel.placeholder.slice(0, 200) : undefined,
     parentId: panel.parentId
   });
 }
@@ -1410,7 +1482,8 @@ function sanitizeBubble(bubble: Partial<Bubble> | undefined): Bubble {
     textColor: normalizeHexColor(bubble?.textColor, DEFAULT_BUBBLE_TEXT_COLOR),
     background: typeof bubble?.background === "string" && bubble.background.trim() ? bubble.background : undefined,
     borderColor: typeof bubble?.borderColor === "string" && bubble.borderColor.trim() ? bubble.borderColor : undefined,
-    borderWidth: Number.isFinite(bubble?.borderWidth) ? bubble?.borderWidth : undefined
+    borderWidth: Number.isFinite(bubble?.borderWidth) ? bubble?.borderWidth : undefined,
+    tail: bubble?.tail
   });
 }
 
@@ -1717,6 +1790,67 @@ function splitPanelIntoGridGeometry(target: Panel, rows: number, cols: number, i
   return output;
 }
 
+const PASTE_OFFSET = 40;
+
+function clonePanelWithNewIds(panel: Panel, offset: number): Panel {
+  const copy = structuredClone(panel);
+  return {
+    ...copy,
+    id: uuidv4(),
+    x: panel.x + offset,
+    y: panel.y + offset,
+    parentId: undefined,
+    imageLayers: copy.imageLayers?.map((layer) => ({ ...layer, id: uuidv4() }))
+  };
+}
+
+function cloneBubbleWithNewId(bubble: Bubble, offset: number): Bubble {
+  return {
+    ...structuredClone(bubble),
+    id: uuidv4(),
+    x: bubble.x + offset,
+    y: bubble.y + offset
+  };
+}
+
+/** Adds a copied panel or text box to the active page and selects it. */
+function insertClonedItem(
+  state: EditorStore,
+  item: { kind: "panel"; panel: Panel } | { kind: "bubble"; bubble: Bubble },
+  message: string
+): Partial<EditorStore> | null {
+  const nextProject = updateActivePage(state.project, (page) =>
+    item.kind === "panel"
+      ? { ...page, panels: [...page.panels, item.panel] }
+      : { ...page, bubbles: [...page.bubbles, item.bubble] }
+  );
+  const historyState = withHistory(state, nextProject, message);
+  if (!historyState) {
+    return null;
+  }
+  return {
+    ...historyState,
+    selection: item.kind === "panel" ? { kind: "panel", id: item.panel.id } : { kind: "bubble", id: item.bubble.id },
+    activeLayerId: undefined
+  };
+}
+
+/** The selected panel's active image layer, if there is one. */
+export function getActiveLayer(state: Pick<EditorStore, "project" | "selection" | "activeLayerId">) {
+  if (!state.activeLayerId || state.selection?.kind !== "panel") {
+    return undefined;
+  }
+  const panel = findPanel(state.project, state.selection.id);
+  const layer = panel?.imageLayers?.find((entry) => entry.id === state.activeLayerId);
+  return panel && layer ? { panel, layer } : undefined;
+}
+
+/** A base image that points at a project file that could not be loaded (it was not turned into a blob: or data: URL). */
+export function isUnresolvedImageRef(ref: string | undefined): boolean {
+  const normalized = ref?.trim() ?? "";
+  return normalized !== "" && !normalized.startsWith("blob:") && !normalized.startsWith("data:");
+}
+
 function createNewPageName(project: Project): string {
   return `Page ${project.pages.length + 1}`;
 }
@@ -1746,6 +1880,7 @@ async function runSaveProjectFlow(
       );
       const downloadFilename = createProjectDownloadFilename(state.project.name);
       triggerJsonDownload(downloadFilename, materialized.document);
+      set({ savedHistoryMarker: getHistoryMarker(state.historyPast) });
       get().setNotice(
         materialized.unresolvedRefs.length > 0
           ? `Directory saving is unsupported in this environment. Downloaded ${downloadFilename}, but ${materialized.unresolvedRefs.length} images could not be embedded`
@@ -1821,6 +1956,7 @@ async function runSaveProjectFlow(
       projectDirectoryHandle: targetDirectory,
       projectDirectoryName: targetDirectory.name,
       projectJsonFileHandle: undefined,
+      savedHistoryMarker: getHistoryMarker(state.historyPast),
       assetRefMap: nextAssetRefMap,
       transientObjectUrls: nextTransientObjectUrls
     });
@@ -1871,6 +2007,7 @@ async function runSaveImportedJsonFlow(set: EditorStoreSetter, get: EditorStoreG
     }
 
     await writeJsonToFileHandle(fileHandle, materialized.document);
+    set({ savedHistoryMarker: getHistoryMarker(state.historyPast) });
     get().setNotice(`Project saved to imported JSON file: ${fileHandle.name}`);
   } catch (error) {
     get().setNotice(error instanceof Error ? error.message : "Project save failed");
@@ -1898,6 +2035,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   snapSizeTo16: false,
   historyPast: [],
   historyFuture: [],
+  savedHistoryMarker: null,
+  clipboard: undefined,
   noticeHistory: [],
   busy: {
     uploadingPanelId: undefined,
@@ -1943,6 +2082,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         historyPast: nextPast,
         historyFuture: nextFuture,
         selection: undefined,
+        activeLayerId: undefined,
         ...withNotice(state, `Undid: ${entry.message}`)
       };
     });
@@ -1965,6 +2105,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         historyPast: nextPast,
         historyFuture: nextFuture,
         selection: undefined,
+        activeLayerId: undefined,
         ...withNotice(state, `Redid: ${entry.message}`)
       };
     });
@@ -2343,12 +2484,14 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   selectPanel: (id) => {
-    set({
+    set((state) => ({
       selection: {
         kind: "panel",
         id
-      }
-    });
+      },
+      // Keep the active image layer only while the same panel stays selected.
+      activeLayerId: state.selection?.kind === "panel" && state.selection.id === id ? state.activeLayerId : undefined
+    }));
   },
 
   selectBubble: (id) => {
@@ -2356,15 +2499,40 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selection: {
         kind: "bubble",
         id
-      }
+      },
+      activeLayerId: undefined
     });
   },
 
   clearSelection: () => {
-    set({ selection: undefined });
+    set({ selection: undefined, activeLayerId: undefined });
+  },
+
+  setActiveLayer: (layerId) => {
+    set((state) => {
+      if (layerId === undefined) {
+        return state.activeLayerId === undefined ? state : { activeLayerId: undefined };
+      }
+      const panel = state.selection?.kind === "panel" ? findPanel(state.project, state.selection.id) : undefined;
+      const layer = panel?.imageLayers?.find((entry) => entry.id === layerId);
+      if (!layer) {
+        return state;
+      }
+      return {
+        activeLayerId: layerId,
+        ...withNotice(state, `Moving layer "${layer.name}": drag it on the canvas or use the arrow keys. Press Esc when done`)
+      };
+    });
   },
 
   deleteSelection: () => {
+    const activeLayer = getActiveLayer(get());
+    if (activeLayer) {
+      // With a layer active, Delete removes that layer, not the whole panel.
+      get().removePanelImageLayer(activeLayer.panel.id, activeLayer.layer.id);
+      return;
+    }
+
     set((state) => {
       if (!state.selection) {
         return state;
@@ -2414,6 +2582,137 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         ...historyState,
         selection: undefined
       };
+    });
+  },
+
+  copySelection: () => {
+    set((state) => {
+      const selection = state.selection;
+      if (!selection) {
+        return { ...withNotice(state, "Select a panel or text box to copy") };
+      }
+      const page = getActivePage(state.project);
+      if (selection.kind === "panel") {
+        const panel = page.panels.find((entry) => entry.id === selection.id);
+        if (!panel) {
+          return state;
+        }
+        return { clipboard: { kind: "panel", panel: structuredClone(panel), pasteCount: 0 }, ...withNotice(state, "Copied panel") };
+      }
+      const bubble = page.bubbles.find((entry) => entry.id === selection.id);
+      if (!bubble) {
+        return state;
+      }
+      return { clipboard: { kind: "bubble", bubble: structuredClone(bubble), pasteCount: 0 }, ...withNotice(state, "Copied text box") };
+    });
+  },
+
+  pasteClipboard: () => {
+    set((state) => {
+      const clipboard = state.clipboard;
+      if (!clipboard) {
+        return { ...withNotice(state, "Nothing to paste. Copy a panel or text box first") };
+      }
+      const pasteCount = clipboard.pasteCount + 1;
+      const offset = PASTE_OFFSET * pasteCount;
+      const result =
+        clipboard.kind === "panel"
+          ? insertClonedItem(state, { kind: "panel", panel: clonePanelWithNewIds(clipboard.panel, offset) }, "Pasted panel")
+          : insertClonedItem(state, { kind: "bubble", bubble: cloneBubbleWithNewId(clipboard.bubble, offset) }, "Pasted text box");
+      if (!result) {
+        return state;
+      }
+      return { ...result, clipboard: { ...clipboard, pasteCount } };
+    });
+  },
+
+  duplicateSelection: () => {
+    set((state) => {
+      const selection = state.selection;
+      if (!selection) {
+        return { ...withNotice(state, "Select a panel or text box to duplicate") };
+      }
+      const page = getActivePage(state.project);
+      if (selection.kind === "panel") {
+        const panel = page.panels.find((entry) => entry.id === selection.id);
+        if (!panel) {
+          return state;
+        }
+        return insertClonedItem(state, { kind: "panel", panel: clonePanelWithNewIds(panel, PASTE_OFFSET) }, "Duplicated panel") ?? state;
+      }
+      const bubble = page.bubbles.find((entry) => entry.id === selection.id);
+      if (!bubble) {
+        return state;
+      }
+      return insertClonedItem(state, { kind: "bubble", bubble: cloneBubbleWithNewId(bubble, PASTE_OFFSET) }, "Duplicated text box") ?? state;
+    });
+  },
+
+  nudgeSelection: (dx, dy) => {
+    set((state) => {
+      const selection = state.selection;
+      if (!selection) {
+        return state;
+      }
+      const activeLayer = getActiveLayer(state);
+      if (activeLayer) {
+        const { panel, layer } = activeLayer;
+        const nextProject = updateProjectPanelById(state.project, panel.id, (entry) => ({
+          ...entry,
+          imageLayers: (entry.imageLayers ?? []).map((item) => (item.id === layer.id ? { ...item, x: item.x + dx, y: item.y + dy } : item))
+        }));
+        if (!nextProject) {
+          return state;
+        }
+        return withHistory(state, nextProject, "Moved image layer with arrow keys", `nudge-layer-${layer.id}`) ?? state;
+      }
+      const page = getActivePage(state.project);
+      if (selection.kind === "panel") {
+        const panel = page.panels.find((entry) => entry.id === selection.id);
+        if (!panel) {
+          return state;
+        }
+        const nextProject = updateActivePage(state.project, (current) => ({
+          ...current,
+          panels: replacePanel(current.panels, panel.id, { x: panel.x + dx, y: panel.y + dy })
+        }));
+        return withHistory(state, nextProject, "Moved panel with arrow keys", `nudge-panel-${panel.id}`) ?? state;
+      }
+      const bubble = page.bubbles.find((entry) => entry.id === selection.id);
+      if (!bubble) {
+        return state;
+      }
+      const nextProject = updateActivePage(state.project, (current) => ({
+        ...current,
+        bubbles: current.bubbles.map((entry) => (entry.id === bubble.id ? { ...entry, x: entry.x + dx, y: entry.y + dy } : entry))
+      }));
+      return withHistory(state, nextProject, "Moved text box with arrow keys", `nudge-bubble-${bubble.id}`) ?? state;
+    });
+  },
+
+  setPanelPlaceholder: (id, placeholder) => {
+    set((state) => {
+      const nextProject = updateProjectPanelById(state.project, id, (panel) => ({
+        ...panel,
+        placeholder: placeholder.slice(0, 200) || undefined
+      }));
+      if (!nextProject) {
+        return state;
+      }
+      return withHistory(state, nextProject, "Renamed panel placeholder", `placeholder-${id}`) ?? state;
+    });
+  },
+
+  removePanelBaseImage: (id) => {
+    set((state) => {
+      const nextProject = updateProjectPanelById(state.project, id, (panel) => ({
+        ...panel,
+        image: undefined
+      }));
+      if (!nextProject) {
+        return state;
+      }
+      return withHistory(state, nextProject, "Removed base image") ?? state;
     });
   },
 
@@ -2627,7 +2926,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     });
   },
 
-  importLocalImagesToPanel: async (id, files) => {
+  importLocalImagesToPanel: async (id, files, options) => {
     const imageFiles = files.filter((file) => file.type.startsWith("image/"));
     if (imageFiles.length === 0) {
       get().setNotice("Choose one or more image files");
@@ -2663,7 +2962,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
       set((state) => {
         const nextProject = updateProjectPanelById(state.project, id, (entry) => {
-          let nextBaseImage = entry.image;
+          // A missing base image is replaced instead of keeping a broken image under the new layers.
+          const replaceBase = options?.replaceBase || isUnresolvedImageRef(entry.image?.original);
+          let nextBaseImage = replaceBase ? undefined : entry.image;
           const nextLayers = [...(entry.imageLayers ?? [])];
 
           uploaded.forEach(({ name, result }) => {
@@ -2793,7 +3094,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       }
 
       const historyState = withHistory(state, nextProject, "Removed image layer");
-      return historyState ?? state;
+      if (!historyState) {
+        return state;
+      }
+      return {
+        ...historyState,
+        activeLayerId: state.activeLayerId === layerId ? undefined : state.activeLayerId
+      };
     });
   },
 
@@ -2836,6 +3143,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
       const filename = createProjectDownloadFilename(state.project.name);
       triggerJsonDownload(filename, materialized.document);
+      set({ savedHistoryMarker: getHistoryMarker(state.historyPast) });
       get().setNotice(`Project JSON downloaded: ${filename}`);
     } catch (error) {
       get().setNotice(error instanceof Error ? error.message : "Project JSON export failed");
@@ -2924,6 +3232,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         },
         historyPast: materialized.historyPast,
         historyFuture: materialized.historyFuture,
+        savedHistoryMarker: getHistoryMarker(materialized.historyPast),
         recentTextColors: nextRecentTextColors,
         noticeHistory: nextNoticeHistory,
         selection: undefined,
