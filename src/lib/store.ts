@@ -173,7 +173,11 @@ type EditorStore = {
 /** Points at an image: inside a panel (`panelId`) or on the active page (no `panelId`). */
 export type ImageRef = { panelId?: string; imageId: string };
 
-type ClipboardItem = { kind: "panel"; panel: Panel; pasteCount: number } | { kind: "bubble"; bubble: Bubble; pasteCount: number };
+type ClipboardItem =
+  | { kind: "panel"; panel: Panel; pasteCount: number }
+  | { kind: "bubble"; bubble: Bubble; pasteCount: number }
+  /** An image or missing asset, in page coordinates: pasted copies always go onto the page (outside panels). */
+  | { kind: "image"; item: ImageItem; pasteCount: number };
 
 type EditorStoreSetter = (partial: Partial<EditorStore> | ((state: EditorStore) => Partial<EditorStore>)) => void;
 type EditorStoreGetter = () => EditorStore;
@@ -1701,6 +1705,35 @@ function sanitizeImageItem(item: Partial<ImageItem> | undefined): ImageItem | un
   };
 }
 
+/**
+ * The image as a page image: same spot, size, and turn as it is drawn now (a panel's position and rotation included).
+ * A fill image becomes a normal image of the size it is drawn at.
+ */
+function toPageImage(item: ImageItem, panel: Panel | undefined): ImageItem {
+  if (!panel) {
+    return { ...item };
+  }
+  const box = getImageItemBox(item, panel);
+  const center = panelPointToPage(panel, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  return {
+    ...item,
+    x: center.x - box.width / 2,
+    y: center.y - box.height / 2,
+    width: box.width,
+    height: box.height,
+    rotation: normalizePanelRotation((item.fill ? 0 : item.rotation) + panel.rotation),
+    fill: undefined
+  };
+}
+
+/** Adds a copy of a page-space image on top of the active page's images, moved by `offset`, and selects it. */
+function insertImageCopy(state: EditorStore, item: ImageItem, offset: number, message: string): Partial<EditorStore> | null {
+  const copy: ImageItem = { ...structuredClone(item), id: uuidv4(), x: item.x + offset, y: item.y + offset };
+  const nextProject = updateActivePage(state.project, (page) => ({ ...page, images: [...page.images, copy] }));
+  const historyState = withHistory(state, nextProject, message);
+  return historyState ? { ...historyState, selection: imageSelection({ imageId: copy.id }) } : null;
+}
+
 function createImageItem(image: NonNullable<Panel["image"]>, name: string, box: { x: number; y: number; width: number; height: number }, fill = false): ImageItem {
   return {
     id: uuidv4(),
@@ -3036,10 +3069,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     set((state) => {
       const selection = state.selection;
       if (!selection) {
-        return { ...withNotice(state, "Select a panel or text box to copy") };
+        return { ...withNotice(state, "Select a panel, image, or text box to copy") };
       }
       if (selection.kind === "image") {
-        return { ...withNotice(state, "Images can't be copied yet. Use Import image to add it again") };
+        const found = findImage(state.project, { panelId: selection.panelId, imageId: selection.id });
+        if (!found) {
+          return state;
+        }
+        const isAsset = found.item.image.placeholder !== undefined;
+        return {
+          clipboard: { kind: "image", item: structuredClone(toPageImage(found.item, found.panel)), pasteCount: 0 },
+          ...withNotice(state, isAsset ? "Copied missing asset" : "Copied image")
+        };
       }
       const page = getActivePage(state.project);
       if (selection.kind === "panel") {
@@ -3061,14 +3102,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     set((state) => {
       const clipboard = state.clipboard;
       if (!clipboard) {
-        return { ...withNotice(state, "Nothing to paste. Copy a panel or text box first") };
+        return { ...withNotice(state, "Nothing to paste. Copy a panel, image, or text box first") };
       }
       const pasteCount = clipboard.pasteCount + 1;
       const offset = PASTE_OFFSET * pasteCount;
       const result =
-        clipboard.kind === "panel"
-          ? insertClonedItem(state, { kind: "panel", panel: clonePanelWithNewIds(clipboard.panel, offset) }, "Pasted panel")
-          : insertClonedItem(state, { kind: "bubble", bubble: cloneBubbleWithNewId(clipboard.bubble, offset) }, "Pasted text box");
+        clipboard.kind === "image"
+          ? insertImageCopy(state, clipboard.item, offset, clipboard.item.image.placeholder !== undefined ? "Pasted missing asset" : "Pasted image")
+          : clipboard.kind === "panel"
+            ? insertClonedItem(state, { kind: "panel", panel: clonePanelWithNewIds(clipboard.panel, offset) }, "Pasted panel")
+            : insertClonedItem(state, { kind: "bubble", bubble: cloneBubbleWithNewId(clipboard.bubble, offset) }, "Pasted text box");
       if (!result) {
         return state;
       }
@@ -3080,10 +3123,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     set((state) => {
       const selection = state.selection;
       if (!selection) {
-        return { ...withNotice(state, "Select a panel or text box to duplicate") };
+        return { ...withNotice(state, "Select a panel, image, or text box to duplicate") };
       }
       if (selection.kind === "image") {
-        return { ...withNotice(state, "Images can't be duplicated yet") };
+        const found = findImage(state.project, { panelId: selection.panelId, imageId: selection.id });
+        if (!found) {
+          return state;
+        }
+        // Like a paste: the copy goes onto the page, next to the original.
+        const message = found.item.image.placeholder !== undefined ? "Duplicated missing asset" : "Duplicated image";
+        return insertImageCopy(state, toPageImage(found.item, found.panel), PASTE_OFFSET, message) ?? state;
       }
       const page = getActivePage(state.project);
       if (selection.kind === "panel") {
@@ -3307,17 +3356,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         return state;
       }
       const { item, panel } = found;
-      const box = getImageItemBox(item, panel);
-      const center = panelPointToPage(panel, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-      const moved: ImageItem = {
-        ...item,
-        x: center.x - box.width / 2,
-        y: center.y - box.height / 2,
-        width: box.width,
-        height: box.height,
-        rotation: normalizePanelRotation(item.rotation + panel.rotation),
-        fill: undefined
-      };
+      const moved = toPageImage(item, panel);
       let nextProject = updateProjectPanelById(state.project, panel.id, (entry) => ({
         ...entry,
         images: entry.images.filter((image) => image.id !== item.id)

@@ -963,11 +963,28 @@ function ImageInspector({ item, imageRef, panel }: { item: ImageItem; imageRef: 
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">Image</h3>
           <span className="studio-chip px-2.5 py-1 text-[11px]">{panel ? (item.fill ? "Fills panel" : "In panel") : "On page"}</span>
         </div>
-        {panel ? (
-          <button className={buttonClass} type="button" onClick={() => selectPanel(panel.id)} title="Select the panel this image is in (Esc)">
-            ← Select Panel
-          </button>
-        ) : null}
+        {/* In or out of a panel: a panel clips the image to its shape and moves it along. */}
+        <div className="flex flex-wrap gap-2">
+          {panel ? (
+            <>
+              <button className={buttonClass} type="button" onClick={() => selectPanel(panel.id)} title="Select the panel this image is in (Esc)">
+                ← Select Panel
+              </button>
+              <button className={buttonClass} type="button" onClick={() => moveImageOutOfPanel(imageRef)} title="Take the image out of the panel and place it on the page, at the same spot">
+                Move Out of Panel
+              </button>
+            </>
+          ) : (
+            <button
+              className={buttonClass}
+              type="button"
+              onClick={() => moveImageIntoPanel(imageRef)}
+              title="Put the image into the panel under its center. Drag it over a panel first"
+            >
+              Move Into Panel
+            </button>
+          )}
+        </div>
 
         {missing ? <p className="text-xs text-[var(--danger)]">This image's file is missing. Press Replace to pick it again.</p> : null}
 
@@ -1068,15 +1085,8 @@ function ImageInspector({ item, imageRef, panel }: { item: ImageItem; imageRef: 
                 Crop
               </button>
             )}
-            <button className={buttonClass} type="button" onClick={() => moveImageOutOfPanel(imageRef)} title="Take the image out of the panel and place it on the page">
-              Move Out of Panel
-            </button>
           </div>
-        ) : (
-          <button className={buttonClass} type="button" onClick={() => moveImageIntoPanel(imageRef)} title="Put the image into the panel under its center">
-            Move Into Panel
-          </button>
-        )}
+        ) : null}
       </div>
 
       <div className={sectionClass}>

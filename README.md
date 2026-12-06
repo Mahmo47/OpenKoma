@@ -68,7 +68,7 @@ Everything runs in your browser. Nothing is uploaded anywhere.
 ### Editing
 
 - Undo and redo for every change, saved with the project
-- Copy, paste, and duplicate panels and text boxes
+- Copy, paste, and duplicate panels, text boxes, images, and missing assets (pasted images go onto the page, outside panels; use Move Into Panel to put one into a panel)
 - Move the selection with the arrow keys
 - Number fields let you type freely; minimums are applied when you press Enter or leave the field
 - Zoom with Ctrl + mouse wheel, or use Fit and 100%
@@ -85,7 +85,7 @@ Press `?` in the app to see this list. On macOS, use `Cmd` instead of `Ctrl`.
 | `Ctrl + Z` | Undo |
 | `Ctrl + Shift + Z` or `Ctrl + Y` | Redo |
 | `Ctrl + S` | Save project |
-| `Ctrl + C` / `Ctrl + V` | Copy / paste the selected panel or text box |
+| `Ctrl + C` / `Ctrl + V` | Copy / paste the selected panel, image, or text box |
 | `Ctrl + D` | Duplicate the selection |
 | `Delete` or `Backspace` | Delete the selection (panel, image, or text box) |
 | Arrow keys | Move the selection 1 px (hold `Shift` for 10 px) |
@@ -200,3 +200,4 @@ New features that still need a test by hand. A feature leaves this list once it 
 - **Adjustable side panels:** drag the line between a side panel and the canvas to resize it, double-click it to reset, and click its small arrow to fold the panel into a strip. Check that the sizes and folded panels are remembered after a reload (this part could not be tested yet), and that on a small window the side panels shrink by themselves
 - **Smaller-screen layout:** the toolbar wraps onto a second row instead of scrolling sideways, the canvas tip shortens with "…", and the page buttons read "↑ Up / ↓ Down / Delete"
 - **Temporary images:** mark an image as Temporary in the Image inspector and check the TEMP badge, the amber hover text in HTML and PDF exports, the "Temporary images (to replace)" list on the PDF's last page, and that Replace... removes the mark
+- **Copy and paste images:** Ctrl+C / Ctrl+V and Ctrl+D on an image or missing asset (also from inside a panel, and onto another page). The copy keeps its name, size, turn, and Temporary mark, and lands on the page a little offset. The Move Into / Move Out of Panel button now sits at the top of the Image inspector
