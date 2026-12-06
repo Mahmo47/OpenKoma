@@ -2,7 +2,7 @@ import { CSSProperties, ChangeEvent, PointerEvent, useEffect, useMemo, useRef, u
 import { createPortal } from "react-dom";
 import { normalizeHexColor } from "../lib/colors";
 import { createDefaultBubbleTail } from "../lib/project";
-import { Bubble, BubbleDirection, BubbleType, CropConfig, Panel, PanelImageLayer, PanelShape } from "../types";
+import { Bubble, BubbleDirection, BubbleType, CropConfig, ImageItem, Panel, PanelShape } from "../types";
 import { shouldPreserveImageTransparency } from "../lib/imageFormat";
 import {
   getPanelImageClipBounds,
@@ -25,9 +25,10 @@ import {
   ResizeEdge,
   resizeVisibleCropFromEdgeWithRatio
 } from "../lib/cropGeometry";
-import { getActivePage, useEditorStore } from "../lib/store";
+import { getActivePage, ImageRef, useEditorStore } from "../lib/store";
 import NumberInput from "./NumberInput";
-import { usePanelBaseImage } from "./PanelPlaceholder";
+import { useImageSource } from "./ImageItemNode";
+import { getImageItemBox } from "../lib/panelRender";
 
 const containerClass =
   "studio-surface h-full overflow-auto p-4 text-[var(--text-primary)]";
@@ -418,9 +419,14 @@ function isWhiteBubbleBackground(value: string) {
   return normalized === "#ffffff" || normalized === "#fff" || normalized === "white" || normalized === "rgb(255,255,255)";
 }
 
-function VisualCropModal({ panel, open, onClose }: { panel: Panel; open: boolean; onClose: () => void }) {
-  const setPanelCrop = useEditorStore((state) => state.setPanelCrop);
-  const resetPanelCrop = useEditorStore((state) => state.resetPanelCrop);
+type CropTarget = {
+  /** The panel, with `image` set to the image being cropped (crop math works on the panel frame). */
+  panel: Panel;
+  onSetCrop: (crop: CropConfig) => void;
+  onResetCrop: () => void;
+};
+
+function VisualCropModal({ panel, onSetCrop, onResetCrop, open, onClose }: CropTarget & { open: boolean; onClose: () => void }) {
 
   const naturalWidth = panel.image?.naturalWidth ?? panel.width;
   const naturalHeight = panel.image?.naturalHeight ?? panel.height;
@@ -557,7 +563,7 @@ function VisualCropModal({ panel, open, onClose }: { panel: Panel; open: boolean
 
   const applyCrop = () => {
     const storedDraft = expandCropAroundCenter(draft, visibleCropZoom);
-    setPanelCrop(panel.id, {
+    onSetCrop({
       x: storedDraft.x,
       y: storedDraft.y,
       width: storedDraft.width,
@@ -653,7 +659,7 @@ function VisualCropModal({ panel, open, onClose }: { panel: Panel; open: boolean
           <button
             className={dangerButtonClass}
             onClick={() => {
-              resetPanelCrop(panel.id);
+              onResetCrop();
               onClose();
             }}
           >
@@ -669,9 +675,7 @@ function VisualCropModal({ panel, open, onClose }: { panel: Panel; open: boolean
   );
 }
 
-function CropEditor({ panel }: { panel: Panel }) {
-  const setPanelCrop = useEditorStore((state) => state.setPanelCrop);
-  const resetPanelCrop = useEditorStore((state) => state.resetPanelCrop);
+function CropEditor({ panel, onSetCrop, onResetCrop }: CropTarget) {
 
   if (!panel.image?.original) {
     return null;
@@ -688,7 +692,7 @@ function CropEditor({ panel }: { panel: Panel }) {
   };
 
   const update = (patch: Partial<CropConfig>) => {
-    setPanelCrop(panel.id, {
+    onSetCrop({
       ...crop,
       ...patch
     });
@@ -719,7 +723,7 @@ function CropEditor({ panel }: { panel: Panel }) {
       />
       <NumberField label="Scale" value={crop.scale} min={0.1} max={4} step={0.05} onChange={(value) => update({ scale: value })} />
 
-      <button className={buttonClass} onClick={() => resetPanelCrop(panel.id)}>
+      <button className={buttonClass} onClick={() => onResetCrop()}>
         Reset Crop
       </button>
     </div>
@@ -729,28 +733,15 @@ function CropEditor({ panel }: { panel: Panel }) {
 function PanelInspector({ panel }: { panel: Panel }) {
   const updatePanel = useEditorStore((state) => state.updatePanel);
   const importLocalImagesToPanel = useEditorStore((state) => state.importLocalImagesToPanel);
-  const updatePanelImageLayer = useEditorStore((state) => state.updatePanelImageLayer);
-  const movePanelImageLayer = useEditorStore((state) => state.movePanelImageLayer);
-  const removePanelImageLayer = useEditorStore((state) => state.removePanelImageLayer);
-  const setPanelPlaceholder = useEditorStore((state) => state.setPanelPlaceholder);
-  const removePanelBaseImage = useEditorStore((state) => state.removePanelBaseImage);
-  const activeLayerId = useEditorStore((state) => state.activeLayerId);
-  const setActiveLayer = useEditorStore((state) => state.setActiveLayer);
+  const selectImage = useEditorStore((state) => state.selectImage);
+  const moveImageOrder = useEditorStore((state) => state.moveImageOrder);
+  const removeImage = useEditorStore((state) => state.removeImage);
   const uploadingPanelId = useEditorStore((state) => state.busy.uploadingPanelId);
 
-  const [cropModalOpen, setCropModalOpen] = useState(false);
   const localImageInputRef = useRef<HTMLInputElement | null>(null);
-  const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
-  const { missing: baseImageMissing } = usePanelBaseImage(panel);
   const panelRotation = normalizePanelRotation(panel.rotation);
   const panelShape = normalizePanelShape(panel.shape, panel.width);
   const isUploading = uploadingPanelId === panel.id;
-  const isImageBusy = isUploading;
-  const imagePreservesTransparency = shouldPreserveImageTransparency(panel.image);
-
-  useEffect(() => {
-    setCropModalOpen(false);
-  }, [panel.id]);
 
   const patch = (key: keyof Panel) => (value: string | number) => {
     updatePanel(panel.id, {
@@ -765,16 +756,6 @@ function PanelInspector({ panel }: { panel: Panel }) {
     }
 
     void importLocalImagesToPanel(panel.id, files);
-    event.target.value = "";
-  };
-
-  const onReplacementImageSelected = (event: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []);
-    if (files.length === 0) {
-      return;
-    }
-
-    void importLocalImagesToPanel(panel.id, files.slice(0, 1), { replaceBase: true });
     event.target.value = "";
   };
 
@@ -898,212 +879,233 @@ function PanelInspector({ panel }: { panel: Panel }) {
 
       <div className={sectionClass}>
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Image Source</h3>
-          <span className="studio-chip px-2.5 py-1 text-[11px]">Image</span>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Images</h3>
+          <span className="studio-chip px-2.5 py-1 text-[11px]">{panel.images.length}</span>
         </div>
 
-        <input
-          ref={localImageInputRef}
-          className="hidden"
-          type="file"
-          accept="image/*"
-          multiple
-          onChange={onLocalImagesSelected}
-        />
-        <input ref={replaceImageInputRef} className="hidden" type="file" accept="image/*" onChange={onReplacementImageSelected} />
+        <input ref={localImageInputRef} className="hidden" type="file" accept="image/*" multiple onChange={onLocalImagesSelected} />
+        <button className={primaryButtonClass} disabled={isUploading} onClick={() => localImageInputRef.current?.click()}>
+          {isUploading ? "Importing..." : "Add Images to Panel"}
+        </button>
+        <p className="text-xs text-[var(--text-secondary)]">
+          The first image in an empty panel fills it. Others are placed in the middle. You can also drop image files onto the panel.
+          Click an image on the canvas to select it.
+        </p>
 
-        <label className="block space-y-1">
-          <span className={labelClass}>Placeholder Label</span>
-          <input
-            className={inputClass}
-            value={panel.placeholder ?? ""}
-            placeholder="e.g. Hero close-up, angry"
-            maxLength={200}
-            onChange={(event) => setPanelPlaceholder(panel.id, event.target.value)}
-          />
-          <span className="block text-xs text-[var(--text-secondary)]">
-            Shown inside the panel (and in exports) until an image is added, so you can plan pages before the art exists.
-          </span>
-        </label>
-
-        {baseImageMissing ? (
-          <div className="space-y-2 rounded-xl border border-[var(--danger)] px-3 py-2">
-            <p className="text-xs text-[var(--danger)]">
-              The base image file is missing. The panel shows a red placeholder until you replace or remove it.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <button className={primaryButtonClass} disabled={isImageBusy} onClick={() => replaceImageInputRef.current?.click()}>
-                Replace Image
-              </button>
-              <button className={dangerButtonClass} disabled={isImageBusy} onClick={() => removePanelBaseImage(panel.id)}>
-                Remove
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            className={primaryButtonClass}
-            disabled={isImageBusy}
-            onClick={() => localImageInputRef.current?.click()}
-          >
-            {isUploading ? "Importing..." : "Add Image Layers"}
-          </button>
-
-          {panel.image?.original && !baseImageMissing ? (
-            <>
-              <button className={buttonClass} disabled={isImageBusy} onClick={() => setCropModalOpen(true)}>
-                Crop Base Image
-              </button>
-              <button
-                className={buttonClass}
-                disabled={isImageBusy}
-                onClick={() => replaceImageInputRef.current?.click()}
-                title="Swap the base image for another file. Image layers stay as they are."
-              >
-                Replace
-              </button>
-              <button
-                className={dangerButtonClass}
-                disabled={isImageBusy}
-                onClick={() => removePanelBaseImage(panel.id)}
-                title="Remove the base image. Image layers stay as they are."
-              >
-                Remove
-              </button>
-            </>
-          ) : null}
-        </div>
-
-        {panel.image?.original ? (
-          <div className="space-y-1">
-            <p className="text-xs text-[var(--text-secondary)]">
-              Current image size: {panel.image.naturalWidth ?? "?"} x {panel.image.naturalHeight ?? "?"}
-            </p>
-            {imagePreservesTransparency ? (
-              <p className="text-xs text-[var(--text-secondary)]">Transparency is preserved; translucent pixels in PNG, WebP, GIF, SVG, and AVIF files are displayed unchanged.</p>
-            ) : null}
-            <p className="text-xs text-[var(--text-secondary)]">Additional images are composited as layers above the base image. Drag image files onto this panel or use the button to add one or more files.</p>
-          </div>
-        ) : (
-          <p className="text-xs text-[var(--text-secondary)]">The first imported image becomes the base image. Additional images are added as layers above it.</p>
-        )}
-
-        {(panel.imageLayers?.length ?? 0) > 0 ? (
-          <div className="space-y-2 border-t border-[var(--line-soft)] pt-3">
-            <p className={labelClass}>Image Layers (topmost layer renders last)</p>
-            <p className="text-xs text-[var(--text-secondary)]">
-              To move a layer, double-click it on the canvas or press Move, then drag it. Press Esc when done.
-            </p>
-            {panel.imageLayers?.map((layer, index) => (
-              <PanelImageLayerControls
-                key={layer.id}
-                layer={layer}
-                index={index}
-                total={panel.imageLayers?.length ?? 0}
-                onChange={(patch) => updatePanelImageLayer(panel.id, layer.id, patch)}
-                onMove={(direction) => movePanelImageLayer(panel.id, layer.id, direction)}
-                onRemove={() => removePanelImageLayer(panel.id, layer.id)}
-                active={activeLayerId === layer.id}
-                onToggleMove={() => setActiveLayer(activeLayerId === layer.id ? undefined : layer.id)}
-              />
-            ))}
+        {panel.images.length > 0 ? (
+          <div className="space-y-1.5 border-t border-[var(--line-soft)] pt-3">
+            <p className={labelClass}>Top to bottom. Click a name to edit the image</p>
+            {[...panel.images].reverse().map((item) => {
+              const index = panel.images.indexOf(item);
+              const ref = { panelId: panel.id, imageId: item.id };
+              return (
+                <div key={item.id} className="flex items-center gap-1">
+                  <button
+                    className={`${buttonClass} min-w-0 flex-1 truncate text-left`}
+                    type="button"
+                    title={`Select ${item.name}`}
+                    onClick={() => selectImage(ref)}
+                  >
+                    {item.name}
+                    {item.fill ? <span className="ml-1 text-[var(--text-secondary)]">(fills panel)</span> : null}
+                    {item.temporary ? <span className="ml-1 font-semibold text-[#c98a00]">TEMP</span> : null}
+                  </button>
+                  <button className={buttonClass} type="button" disabled={index === panel.images.length - 1} onClick={() => moveImageOrder(ref, "up")} title="Bring forward">
+                    ↑
+                  </button>
+                  <button className={buttonClass} type="button" disabled={index === 0} onClick={() => moveImageOrder(ref, "down")} title="Send back">
+                    ↓
+                  </button>
+                  <button className={dangerButtonClass} type="button" onClick={() => removeImage(ref)} title="Remove image" aria-label={`Remove ${item.name}`}>
+                    ×
+                  </button>
+                </div>
+              );
+            })}
           </div>
         ) : null}
       </div>
-
-      <CropEditor panel={panel} />
-
-      <VisualCropModal panel={panel} open={cropModalOpen} onClose={() => setCropModalOpen(false)} />
     </div>
   );
 }
 
-function PanelImageLayerControls({
-  layer,
-  index,
-  total,
-  onChange,
-  onMove,
-  onRemove,
-  active,
-  onToggleMove
-}: {
-  layer: PanelImageLayer;
-  index: number;
-  total: number;
-  onChange: (patch: Partial<Pick<PanelImageLayer, "x" | "y" | "scale" | "opacity">>) => void;
-  onMove: (direction: "up" | "down") => void;
-  onRemove: () => void;
-  active: boolean;
-  onToggleMove: () => void;
-}) {
+/** Properties of the selected image: name, position, size, rotation, flips, opacity, order, and actions. */
+function ImageInspector({ item, imageRef, panel }: { item: ImageItem; imageRef: ImageRef; panel?: Panel }) {
+  const updateImage = useEditorStore((state) => state.updateImage);
+  const moveImageOrder = useEditorStore((state) => state.moveImageOrder);
+  const removeImage = useEditorStore((state) => state.removeImage);
+  const replaceImage = useEditorStore((state) => state.replaceImage);
+  const renamePlaceholder = useEditorStore((state) => state.renamePlaceholderImage);
+  const setImageFill = useEditorStore((state) => state.setImageFill);
+  const moveImageOutOfPanel = useEditorStore((state) => state.moveImageOutOfPanel);
+  const moveImageIntoPanel = useEditorStore((state) => state.moveImageIntoPanel);
+  const selectPanel = useEditorStore((state) => state.selectPanel);
+  const setImageCrop = useEditorStore((state) => state.setImageCrop);
+  const resetImageCrop = useEditorStore((state) => state.resetImageCrop);
+  const pageImages = useEditorStore((state) => getActivePage(state.project).images);
+  const list = panel ? panel.images : pageImages;
+  const [cropOpen, setCropOpen] = useState(false);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const { missing } = useImageSource(item);
+  const isAsset = item.image.placeholder !== undefined;
+  const index = list.findIndex((entry) => entry.id === item.id);
+  const box = getImageItemBox(item, panel);
+  const cropPanel = panel && item.fill ? { ...panel, image: item.image } : undefined;
+
+  useEffect(() => {
+    setCropOpen(false);
+  }, [item.id]);
+
   return (
-    <div className={`${sectionClass} space-y-2 ${active ? "ring-2 ring-[var(--accent)]" : ""}`}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-xs font-medium text-[var(--text-primary)]" title={layer.name}>
-          {index + 1}. {layer.name}
-        </span>
-        <div className="flex shrink-0 gap-1">
-          <button
-            className={getToggleButtonClass(active)}
-            type="button"
-            onClick={onToggleMove}
-            title={active ? "Stop moving this layer (Esc)" : "Move this layer by dragging it on the canvas"}
-            aria-pressed={active}
-          >
-            {active ? "Done" : "Move"}
+    <div className="space-y-3">
+      <div className={sectionClass}>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Image</h3>
+          <span className="studio-chip px-2.5 py-1 text-[11px]">{panel ? (item.fill ? "Fills panel" : "In panel") : "On page"}</span>
+        </div>
+        {panel ? (
+          <button className={buttonClass} type="button" onClick={() => selectPanel(panel.id)} title="Select the panel this image is in (Esc)">
+            ← Select Panel
           </button>
+        ) : null}
+
+        {missing ? <p className="text-xs text-[var(--danger)]">This image's file is missing. Press Replace to pick it again.</p> : null}
+
+        <label className="block space-y-1">
+          <span className={labelClass}>{isAsset ? "Asset name" : "Name"}</span>
+          <input
+            className={inputClass}
+            value={isAsset ? item.image.placeholder : item.name}
+            maxLength={120}
+            onChange={(event) => (isAsset ? renamePlaceholder(imageRef, event.target.value) : updateImage(imageRef, { name: event.target.value }))}
+          />
+        </label>
+
+        <input
+          ref={replaceInputRef}
+          className="hidden"
+          type="file"
+          accept="image/*"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) {
+              void replaceImage(imageRef, file);
+            }
+            event.target.value = "";
+          }}
+        />
+        <div className="flex flex-wrap gap-2">
           <button
-            className={buttonClass}
+            className={isAsset || missing || item.temporary ? primaryButtonClass : buttonClass}
             type="button"
-            disabled={index === total - 1}
-            onClick={() => onMove("up")}
-            title="Move layer up"
-            aria-label={`Move ${layer.name} up`}
+            onClick={() => replaceInputRef.current?.click()}
+            title="Swap the picture for another file. It fits into the same spot."
           >
-            ↑
+            Replace...
           </button>
-          <button
-            className={buttonClass}
-            type="button"
-            disabled={index === 0}
-            onClick={() => onMove("down")}
-            title="Move layer down"
-            aria-label={`Move ${layer.name} down`}
-          >
-            ↓
+          <button className={dangerButtonClass} type="button" onClick={() => removeImage(imageRef)}>
+            Remove
           </button>
-          <button
-            className={dangerButtonClass}
-            type="button"
-            onClick={onRemove}
-            title="Remove layer"
-            aria-label={`Remove ${layer.name}`}
-          >
-            ×
+        </div>
+
+        {!isAsset ? (
+          <div className="space-y-1">
+            <button
+              className={getToggleButtonClass(item.temporary === true)}
+              type="button"
+              aria-pressed={item.temporary === true}
+              onClick={() => updateImage(imageRef, { temporary: item.temporary ? undefined : true })}
+              title="Mark this picture as a stand-in that still needs the final art"
+            >
+              Temporary
+            </button>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {item.temporary
+                ? "A stand-in: shows a TEMP badge here, and exports list it under \"Temporary images (to replace)\". Replace... clears it."
+                : "Turn on for a stand-in picture (sketch or reference) that still needs the final art."}
+            </p>
+          </div>
+        ) : null}
+      </div>
+
+      <div className={sectionClass}>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">Position and Size</h3>
+        <NumberField label="X" value={Math.round(box.x)} onChange={(value) => updateImage(imageRef, { x: value })} />
+        <NumberField label="Y" value={Math.round(box.y)} onChange={(value) => updateImage(imageRef, { y: value })} />
+        <NumberField label="Width" value={Math.round(box.width)} min={1} onChange={(value) => updateImage(imageRef, { width: value })} />
+        <NumberField label="Height" value={Math.round(box.height)} min={1} onChange={(value) => updateImage(imageRef, { height: value })} />
+        <NumberField
+          label="Rotation"
+          value={item.fill ? 0 : Math.round(item.rotation)}
+          min={-360}
+          max={360}
+          onChange={(value) => updateImage(imageRef, { rotation: value })}
+        />
+        <NumberField
+          label="Opacity"
+          value={item.opacity}
+          min={0}
+          max={1}
+          step={0.05}
+          onChange={(value) => updateImage(imageRef, { opacity: value })}
+        />
+        <div className="flex flex-wrap gap-2">
+          <button className={getToggleButtonClass(item.flipX)} type="button" aria-pressed={item.flipX} onClick={() => updateImage(imageRef, { flipX: !item.flipX })}>
+            Flip X
+          </button>
+          <button className={getToggleButtonClass(item.flipY)} type="button" aria-pressed={item.flipY} onClick={() => updateImage(imageRef, { flipY: !item.flipY })}>
+            Flip Y
+          </button>
+        </div>
+        {panel ? (
+          <div className="flex flex-wrap gap-2">
+            {!item.fill ? (
+              <button className={buttonClass} type="button" onClick={() => setImageFill(imageRef)} title="Size the image to cover the whole panel">
+                Fill Panel
+              </button>
+            ) : (
+              <button className={buttonClass} type="button" onClick={() => setCropOpen(true)}>
+                Crop
+              </button>
+            )}
+            <button className={buttonClass} type="button" onClick={() => moveImageOutOfPanel(imageRef)} title="Take the image out of the panel and place it on the page">
+              Move Out of Panel
+            </button>
+          </div>
+        ) : (
+          <button className={buttonClass} type="button" onClick={() => moveImageIntoPanel(imageRef)} title="Put the image into the panel under its center">
+            Move Into Panel
+          </button>
+        )}
+      </div>
+
+      <div className={sectionClass}>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">Order</h3>
+        <p className="text-xs text-[var(--text-secondary)]">
+          {panel ? "Order among the images in this panel." : "Order among the images on the page. Page images are always above panels and below text."}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button className={buttonClass} type="button" disabled={index === list.length - 1} onClick={() => moveImageOrder(imageRef, "up")}>
+            Bring Forward
+          </button>
+          <button className={buttonClass} type="button" disabled={index <= 0} onClick={() => moveImageOrder(imageRef, "down")}>
+            Send Back
           </button>
         </div>
       </div>
-      <NumberField label="Offset X" value={layer.x} onChange={(value) => onChange({ x: value })} />
-      <NumberField label="Offset Y" value={layer.y} onChange={(value) => onChange({ y: value })} />
-      <NumberField
-        label="Scale"
-        value={layer.scale}
-        min={0.1}
-        max={4}
-        step={0.05}
-        onChange={(value) => onChange({ scale: value })}
-      />
-      <NumberField
-        label="Opacity"
-        value={layer.opacity}
-        min={0}
-        max={1}
-        step={0.05}
-        onChange={(value) => onChange({ opacity: value })}
-      />
+
+      {cropPanel ? (
+        <>
+          <CropEditor panel={cropPanel} onSetCrop={(crop) => setImageCrop(imageRef, crop)} onResetCrop={() => resetImageCrop(imageRef)} />
+          <VisualCropModal
+            panel={cropPanel}
+            onSetCrop={(crop) => setImageCrop(imageRef, crop)}
+            onResetCrop={() => resetImageCrop(imageRef)}
+            open={cropOpen}
+            onClose={() => setCropOpen(false)}
+          />
+        </>
+      ) : null}
     </div>
   );
 }
@@ -1303,6 +1305,10 @@ export default function InspectorPanel() {
     selection?.kind === "panel" ? activePage.panels.find((panel) => panel.id === selection.id) : undefined;
   const selectedBubble =
     selection?.kind === "bubble" ? activePage.bubbles.find((bubble) => bubble.id === selection.id) : undefined;
+  const imagePanel =
+    selection?.kind === "image" && selection.panelId ? activePage.panels.find((panel) => panel.id === selection.panelId) : undefined;
+  const selectedImage =
+    selection?.kind === "image" ? (imagePanel ? imagePanel.images : activePage.images).find((item) => item.id === selection.id) : undefined;
 
   return (
     <aside className={containerClass}>
@@ -1313,12 +1319,15 @@ export default function InspectorPanel() {
 
       {!selection && (
         <p className="studio-subtle rounded-xl px-3 py-2 text-sm text-[var(--text-secondary)]">
-          Select a panel or text box to edit it.
+          Select a panel, image, or text box to edit it.
         </p>
       )}
 
       {selectedPanel && <PanelInspector panel={selectedPanel} />}
       {selectedBubble && <BubbleInspector bubble={selectedBubble} />}
+      {selectedImage && selection?.kind === "image" && (
+        <ImageInspector item={selectedImage} imageRef={{ panelId: selection.panelId, imageId: selectedImage.id }} panel={imagePanel} />
+      )}
     </aside>
   );
 }

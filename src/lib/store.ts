@@ -10,6 +10,20 @@ import {
   sanitizeRecentHexColors
 } from "./colors";
 import { shouldPreserveImageTransparency } from "./imageFormat";
+import { fitInside, getFillLayout, getImageItemBox, getPanelImageLayerLayout, getPanelImageLayout } from "./panelRender";
+import { createPlaceholderImage, normalizePlaceholderName, renamePlaceholderImage } from "./placeholderImage";
+import {
+  createReadOnlyDirectory,
+  ensureFolderPermission,
+  findFreeFileName,
+  FolderFile,
+  listWorkspaceFolder,
+  pickWorkspaceFolder,
+  rememberFolder,
+  RememberedFolder,
+  WorkspaceFolder,
+  writeExportFile
+} from "./workspaceFolder";
 import {
   clamp,
   createBubble as createBubbleFactory,
@@ -26,6 +40,7 @@ import {
   BubbleType,
   CanvasPreset,
   CropConfig,
+  ImageItem,
   Panel,
   PanelImageLayer,
   PanelShape,
@@ -49,11 +64,21 @@ export type NoticeEntry = {
 
 export type ThemeMode = "dark" | "light";
 
+/** What the left sidebar shows: the page list or the project folder. */
+export type SidebarMode = "pages" | "folder";
+
 type EditorStore = {
   project: Project;
   projectDirectoryHandle?: FileSystemDirectoryHandle;
   projectDirectoryName?: string;
   projectJsonFileHandle?: FileSystemFileHandle;
+  /** File name of the open project (for example "Prolog.openkoma.json" or "project.json"), to mark it in the Folder view. */
+  projectFileName?: string;
+  /** The folder shown in the sidebar's Folder view. */
+  workspaceFolder?: WorkspaceFolder;
+  /** Goes up whenever the folder's files may have changed (save, export), so the Folder view reads it again. */
+  folderRevision: number;
+  sidebarMode: SidebarMode;
   assetRefMap: Record<string, string>;
   transientObjectUrls: string[];
   themeMode: ThemeMode;
@@ -67,7 +92,6 @@ type EditorStore = {
   savedHistoryMarker: HistoryEntry | null;
   clipboard?: ClipboardItem;
   /** Image layer of the selected panel that is being moved on the canvas (drag or arrow keys). */
-  activeLayerId?: string;
   noticeHistory: NoticeEntry[];
   busy: {
     uploadingPanelId?: string;
@@ -78,6 +102,7 @@ type EditorStore = {
 
   setNotice: (notice?: string) => void;
   setThemeMode: (mode: ThemeMode) => void;
+  setSidebarMode: (mode: SidebarMode) => void;
 
   undo: () => void;
   redo: () => void;
@@ -105,7 +130,7 @@ type EditorStore = {
   pasteClipboard: () => void;
   duplicateSelection: () => void;
   nudgeSelection: (dx: number, dy: number) => void;
-  setActiveLayer: (layerId?: string) => void;
+  selectImage: (ref: ImageRef) => void;
 
   updatePanel: (id: string, patch: Partial<Panel>) => void;
   updateBubble: (id: string, patch: Partial<Bubble>) => void;
@@ -115,22 +140,38 @@ type EditorStore = {
   toggleManualPanelMode: (enabled?: boolean) => void;
   toggleSnapSizeTo16: (enabled?: boolean) => void;
 
-  setPanelPlaceholder: (id: string, placeholder: string) => void;
-  removePanelBaseImage: (id: string) => void;
+  /** Adds a placeholder asset to the panel, or to the page when `panelId` is undefined. */
+  addPlaceholderImage: (panelId: string | undefined, name: string) => void;
+  renamePlaceholderImage: (ref: ImageRef, name: string) => void;
 
-  setPanelCrop: (id: string, crop: CropConfig) => void;
-  resetPanelCrop: (id: string) => void;
-  importLocalImagesToPanel: (id: string, files: File[], options?: { replaceBase?: boolean }) => Promise<void>;
-  updatePanelImageLayer: (id: string, layerId: string, patch: Partial<Pick<PanelImageLayer, "x" | "y" | "scale" | "opacity">>) => void;
-  movePanelImageLayer: (id: string, layerId: string, direction: "up" | "down") => void;
-  removePanelImageLayer: (id: string, layerId: string) => void;
+  importLocalImagesToPanel: (id: string, files: File[]) => Promise<void>;
+  importImagesToPage: (files: File[]) => Promise<void>;
+  updateImage: (ref: ImageRef, patch: Partial<Omit<ImageItem, "id" | "image">>) => void;
+  moveImageOrder: (ref: ImageRef, direction: "up" | "down") => void;
+  removeImage: (ref: ImageRef) => void;
+  replaceImage: (ref: ImageRef, file: File) => Promise<void>;
+  setImageFill: (ref: ImageRef) => void;
+  moveImageIntoPanel: (ref: ImageRef) => void;
+  moveImageOutOfPanel: (ref: ImageRef) => void;
+  setImageCrop: (ref: ImageRef, crop: CropConfig) => void;
+  resetImageCrop: (ref: ImageRef) => void;
 
   saveProject: () => Promise<void>;
   saveProjectAs: () => Promise<void>;
   exportProjectJson: () => Promise<void>;
   importProjectJson: () => Promise<void>;
+  /** Asks for a folder, shows it in the Folder view, and opens its project when there is one clear choice. */
   loadProject: () => Promise<void>;
+  /** Opens a project file from the Folder view. Save then writes back to that file. */
+  openFolderProject: (file: FolderFile) => Promise<void>;
+  /** Opens the folder from the last visit again (asks the browser for permission), and its last project. */
+  reopenFolder: (remembered: RememberedFolder) => Promise<void>;
+  /** Reads the Folder view again. */
+  refreshFolder: () => void;
 };
+
+/** Points at an image: inside a panel (`panelId`) or on the active page (no `panelId`). */
+export type ImageRef = { panelId?: string; imageId: string };
 
 type ClipboardItem = { kind: "panel"; panel: Panel; pasteCount: number } | { kind: "bubble"; bubble: Bubble; pasteCount: number };
 
@@ -217,7 +258,7 @@ type PersistedHistoryLogDocument = {
 const HISTORY_LIMIT = 80;
 const NOTICE_HISTORY_LIMIT = 300;
 const PROJECT_FILE_FORMAT = "openkoma-project";
-const PROJECT_FILE_VERSION = 6;
+const PROJECT_FILE_VERSION = 7;
 const HISTORY_LOG_FORMAT = "openkoma-history-log";
 const HISTORY_LOG_VERSION = 1;
 const PROJECT_JSON_FILENAME = "project.json";
@@ -455,18 +496,50 @@ async function pickProjectJsonFile(): Promise<{ file: File; handle?: FileSystemF
   });
 }
 
+/** Asks before replacing a project that has unsaved changes. True means go ahead. */
+function confirmReplaceUnsaved(get: EditorStoreGetter): boolean {
+  if (!selectHasUnsavedChanges(get()) || typeof window === "undefined") {
+    return true;
+  }
+  return window.confirm("You have unsaved changes. Open the other project anyway? Your unsaved changes will be lost.");
+}
+
 async function loadProjectJsonFromFile(set: EditorStoreSetter, get: EditorStoreGetter): Promise<void> {
+  if (!confirmReplaceUnsaved(get)) {
+    get().setNotice("Load canceled");
+    return;
+  }
   const selectedFile = await pickProjectJsonFile();
   if (!selectedFile) {
     get().setNotice("Load canceled");
     return;
   }
 
-  const loaded = JSON.parse(await selectedFile.file.text()) as unknown;
+  await applyLoadedProjectJson(set, get, await selectedFile.file.text(), selectedFile.handle, selectedFile.file.name);
+}
+
+/**
+ * Opens a single-file project (`.openkoma.json`). With a file handle, Save Project writes back to that same file;
+ * without one (Firefox), Save Project downloads a copy. Returns false when the file is not an OpenKoma project.
+ */
+async function applyLoadedProjectJson(
+  set: EditorStoreSetter,
+  get: EditorStoreGetter,
+  text: string,
+  handle: FileSystemFileHandle | undefined,
+  fileName: string
+): Promise<boolean> {
+  let loaded: unknown;
+  try {
+    loaded = JSON.parse(text) as unknown;
+  } catch {
+    get().setNotice("This file is not a valid project (it is not JSON)");
+    return false;
+  }
   const normalized = normalizeLoadedState(loaded);
   if (!normalized) {
     get().setNotice("Invalid project data format");
-    return;
+    return false;
   }
 
   revokeObjectUrls(get().transientObjectUrls);
@@ -475,8 +548,8 @@ async function loadProjectJsonFromFile(set: EditorStoreSetter, get: EditorStoreG
     normalized.source === "v2"
       ? `Project loaded: restored ${normalized.historyPast.length} undo records, ${normalized.historyFuture.length} redo records, and ${normalized.noticeHistory.length} messages`
       : "Project loaded: legacy project contains no restorable editing history";
-  const loadNotice = selectedFile.handle
-    ? baseLoadNotice
+  const loadNotice = handle
+    ? `${baseLoadNotice}. Save Project writes back to ${handle.name}`
     : `${baseLoadNotice}; this browser cannot overwrite the imported JSON file, so Save Project will download a copy`;
 
   const nextNoticeHistory = appendNoticeToHistory(normalized.noticeHistory, loadNotice);
@@ -497,10 +570,174 @@ async function loadProjectJsonFromFile(set: EditorStoreSetter, get: EditorStoreG
     notice: loadNotice,
     projectDirectoryHandle: undefined,
     projectDirectoryName: undefined,
-    projectJsonFileHandle: selectedFile.handle,
+    projectJsonFileHandle: handle,
+    projectFileName: fileName,
     assetRefMap: {},
     transientObjectUrls: []
   });
+  return true;
+}
+
+/** Opens a folder-format project (`project.json`, `history.log`, and `images/`). Save Project then writes back to the folder. */
+async function loadFolderFormatProject(set: EditorStoreSetter, get: EditorStoreGetter, selectedDirectory: FileSystemDirectoryHandle): Promise<void> {
+  const loadedProject = await readJsonFromDirectory(selectedDirectory, PROJECT_JSON_FILENAME);
+  const loadedHistoryLog = await tryReadJsonFromDirectory(selectedDirectory, HISTORY_LOG_FILENAME);
+  const normalized = normalizeLoadedState(mergeProjectAndHistoryDocuments(loadedProject, loadedHistoryLog));
+  if (!normalized) {
+    get().setNotice("Invalid project data format");
+    return;
+  }
+
+  const materialized = await materializeProjectAssetsForLoad(normalized, selectedDirectory);
+  revokeObjectUrls(get().transientObjectUrls);
+
+  const baseNotice =
+    normalized.source === "v2"
+      ? `Project loaded: restored ${normalized.historyPast.length} undo records, ${normalized.historyFuture.length} redo records, and ${normalized.noticeHistory.length} messages`
+      : "Project loaded: legacy project contains no restorable editing history";
+  const loadNotice =
+    materialized.missingAssetRefs.length > 0 ? `${baseNotice}; ${materialized.missingAssetRefs.length} images are missing` : baseNotice;
+
+  const nextNoticeHistory = appendNoticeToHistory(normalized.noticeHistory, loadNotice);
+  const nextRecentTextColors = mergeRecentHexColors(collectProjectTextColors(materialized.project), get().recentTextColors);
+  persistRecentTextColors(nextRecentTextColors);
+
+  set({
+    project: {
+      ...materialized.project,
+      id: materialized.project.id || uuidv4()
+    },
+    historyPast: materialized.historyPast,
+    historyFuture: materialized.historyFuture,
+    savedHistoryMarker: getHistoryMarker(materialized.historyPast),
+    recentTextColors: nextRecentTextColors,
+    noticeHistory: nextNoticeHistory,
+    selection: undefined,
+    notice: loadNotice,
+    projectDirectoryHandle: selectedDirectory,
+    projectDirectoryName: selectedDirectory.name,
+    projectJsonFileHandle: undefined,
+    projectFileName: PROJECT_JSON_FILENAME,
+    assetRefMap: materialized.runtimeAssetRefMap,
+    transientObjectUrls: materialized.objectUrls
+  });
+}
+
+/** Opens one project file of the folder (after asking about unsaved changes) and remembers it for the next visit. */
+async function openProjectFileFromFolder(
+  set: EditorStoreSetter,
+  get: EditorStoreGetter,
+  folder: WorkspaceFolder,
+  file: FolderFile
+): Promise<void> {
+  if (!confirmReplaceUnsaved(get)) {
+    get().setNotice("Open canceled. Your current project stays open");
+    return;
+  }
+  if (file.name === PROJECT_JSON_FILENAME) {
+    // A folder-format project: its images are in images/ next to project.json.
+    await loadFolderFormatProject(set, get, folder.handle ?? createReadOnlyDirectory(folder.uploadedFiles ?? []));
+  } else if (!(await applyLoadedProjectJson(set, get, await (await file.getFile()).text(), file.handle, file.name))) {
+    return;
+  }
+  if (folder.handle) {
+    void rememberFolder({ handle: folder.handle, projectFileName: file.name });
+  }
+}
+
+/**
+ * After a folder is opened: opens `project.json`, the remembered project, or the only project in it.
+ * With several projects (or none) nothing is replaced; the Folder view lists them to pick from.
+ */
+async function openBestProjectInFolder(
+  set: EditorStoreSetter,
+  get: EditorStoreGetter,
+  folder: WorkspaceFolder,
+  preferredFileName?: string
+): Promise<void> {
+  const { projects } = await listWorkspaceFolder(folder);
+  const choice =
+    projects.find((file) => file.name === preferredFileName) ??
+    projects.find((file) => file.name === PROJECT_JSON_FILENAME) ??
+    (projects.length === 1 ? projects[0] : undefined);
+  if (choice) {
+    await openProjectFileFromFolder(set, get, folder, choice);
+    return;
+  }
+  if (projects.length > 1) {
+    get().setNotice(`Opened folder ${folder.name}. It has ${projects.length} projects: click one in the Folder view to open it`);
+    return;
+  }
+  get().setNotice(
+    folder.handle
+      ? `Opened folder ${folder.name}. It has no project yet: Save Project saves the current one here`
+      : `Opened folder ${folder.name} (read-only in this browser). It has no project file`
+  );
+}
+
+/** Saves a project that has no file yet as a new `.openkoma.json` in the open folder. */
+async function runSaveNewJsonIntoFolder(set: EditorStoreSetter, get: EditorStoreGetter, folder: FileSystemDirectoryHandle): Promise<void> {
+  try {
+    if (!(await ensureFolderPermission(folder, true))) {
+      get().setNotice(`OpenKoma may not write to ${folder.name}. Allow it when the browser asks, or use Save As`);
+      return;
+    }
+    const fileName = await findFreeFileName(folder, sanitizeDownloadFilename(get().project.name), PROJECT_JSON_EXPORT_SUFFIX);
+    const handle = await folder.getFileHandle(fileName, { create: true });
+    set({ projectJsonFileHandle: handle, projectFileName: fileName, projectDirectoryHandle: undefined, projectDirectoryName: undefined });
+    await runSaveImportedJsonFlow(set, get, handle);
+    void rememberFolder({ handle: folder, projectFileName: fileName });
+  } catch (error) {
+    get().setNotice(error instanceof Error ? error.message : "Save failed");
+  }
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Saves an export file: into the open folder's Export subfolder when the browser can write there, otherwise as a download.
+ * Returns where it went, for the message ("Export/name.pdf" or "Downloads").
+ */
+export async function saveExportFile(blob: Blob, filename: string): Promise<{ inFolder: boolean; where: string }> {
+  const folder = useEditorStore.getState().workspaceFolder;
+  try {
+    if (await writeExportFile(folder, filename, blob)) {
+      useEditorStore.setState((state) => ({ folderRevision: state.folderRevision + 1 }));
+      return { inFolder: true, where: `${folder?.name}/Export` };
+    }
+  } catch (error) {
+    console.warn("Could not write the export into the folder; downloading it instead", error);
+  }
+  triggerBlobDownload(blob, filename);
+  return { inFolder: false, where: "Downloads" };
+}
+
+const SIDEBAR_MODE_STORAGE_KEY = "openkoma-sidebar-mode";
+
+function persistSidebarMode(mode: SidebarMode) {
+  try {
+    window.localStorage.setItem(SIDEBAR_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Not important when storage is unavailable.
+  }
+}
+
+function getInitialSidebarMode(): SidebarMode {
+  try {
+    return window.localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY) === "folder" ? "folder" : "pages";
+  } catch {
+    return "pages";
+  }
 }
 
 async function readJsonFromDirectory(directory: FileSystemDirectoryHandle, fileName: string): Promise<unknown> {
@@ -944,6 +1181,11 @@ function sanitizeNoticeHistory(input: unknown): NoticeEntry[] {
   return output.slice(0, NOTICE_HISTORY_LIMIT);
 }
 
+function usesLegacyImageFormat(layout: LegacyProject): boolean {
+  const pages = Array.isArray(layout.pages) ? layout.pages : [{ panels: layout.panels }];
+  return pages.some((page) => Array.isArray(page?.panels) && page.panels.some((panel) => isRecord(panel) && !Array.isArray(panel.images)));
+}
+
 function normalizeLoadedState(raw: unknown): NormalizedLoadedState | null {
   if (!isRecord(raw)) {
     return null;
@@ -973,11 +1215,13 @@ function normalizeLoadedState(raw: unknown): NormalizedLoadedState | null {
   const historyPast = sanitizeHistoryEntries(historyContainer?.past ?? stored.historyPast).slice(-HISTORY_LIMIT);
   const historyFuture = sanitizeHistoryEntries(historyContainer?.future ?? stored.historyFuture).slice(0, HISTORY_LIMIT);
   const memories = sanitizeNoticeHistory(stored.memories ?? stored.noticeHistory);
+  // Undo steps from the old image format would point at data that no longer exists, so they are dropped.
+  const convertedFromOldImages = usesLegacyImageFormat(layoutCandidate);
 
   return {
     project: normalizeLoadedProject(layoutCandidate),
-    historyPast,
-    historyFuture,
+    historyPast: convertedFromOldImages ? [] : historyPast,
+    historyFuture: convertedFromOldImages ? [] : historyFuture,
     noticeHistory: memories,
     source: "v2"
   };
@@ -1306,8 +1550,8 @@ function withHistory(
 }
 
 function describePanelPatch(patch: Partial<Panel>): string {
-  if ("imageLayers" in patch) {
-    return "Updated panel image layers";
+  if ("images" in patch) {
+    return "Updated panel images";
   }
 
   if ("shape" in patch && !("x" in patch || "y" in patch || "width" in patch || "height" in patch || "rotation" in patch)) {
@@ -1324,10 +1568,6 @@ function describePanelPatch(patch: Partial<Panel>): string {
 
   if ("borderWidth" in patch || "borderRadius" in patch || "borderColor" in patch || "gap" in patch) {
     return "Modified panel style";
-  }
-
-  if ("image" in patch) {
-    return "Updated panel image";
   }
 
   return "Updated panel";
@@ -1396,6 +1636,7 @@ function sanitizePanelImage(image: Panel["image"]): Panel["image"] {
     naturalHeight: Number.isFinite(naturalHeight) && naturalHeight > 0 ? Math.round(naturalHeight) : undefined,
     mimeType: typeof image.mimeType === "string" && image.mimeType.trim() ? image.mimeType.trim() : undefined,
     preserveTransparency: shouldPreserveImageTransparency(image),
+    placeholder: typeof image.placeholder === "string" ? normalizePlaceholderName(image.placeholder) : undefined,
     crop:
       crop &&
       Number.isFinite(crop.x) &&
@@ -1434,7 +1675,83 @@ function sanitizePanelImageLayer(layer: Partial<PanelImageLayer> | undefined): P
   };
 }
 
+function finiteNumber(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeImageItem(item: Partial<ImageItem> | undefined): ImageItem | undefined {
+  const image = sanitizePanelImage(item?.image);
+  if (!image) {
+    return undefined;
+  }
+  return {
+    id: typeof item?.id === "string" && item.id ? item.id : uuidv4(),
+    name: typeof item?.name === "string" && item.name.trim() ? item.name.slice(0, 200) : image.placeholder?.trim() || "Image",
+    image,
+    x: finiteNumber(item?.x, 0),
+    y: finiteNumber(item?.y, 0),
+    width: Math.max(1, finiteNumber(item?.width, image.naturalWidth ?? 200)),
+    height: Math.max(1, finiteNumber(item?.height, image.naturalHeight ?? 200)),
+    rotation: normalizePanelRotation(finiteNumber(item?.rotation, 0)),
+    flipX: item?.flipX === true,
+    flipY: item?.flipY === true,
+    opacity: clamp(finiteNumber(item?.opacity, 1), 0, 1),
+    fill: item?.fill === true ? true : undefined,
+    temporary: item?.temporary === true ? true : undefined
+  };
+}
+
+function createImageItem(image: NonNullable<Panel["image"]>, name: string, box: { x: number; y: number; width: number; height: number }, fill = false): ImageItem {
+  return {
+    id: uuidv4(),
+    name: name.trim() || "Image",
+    image,
+    x: box.x,
+    y: box.y,
+    width: Math.max(1, box.width),
+    height: Math.max(1, box.height),
+    rotation: 0,
+    flipX: false,
+    flipY: false,
+    opacity: 1,
+    fill: fill || undefined
+  };
+}
+
+/**
+ * Older projects had a base image (always covering the panel) plus layers on top.
+ * The base image becomes a "fill" image and each layer becomes a normal image with the same position and size.
+ */
+function convertLegacyPanelImages(panel: Panel): ImageItem[] {
+  const items: ImageItem[] = [];
+  const base = sanitizePanelImage(panel.image);
+  const legacyLabel = typeof panel.placeholder === "string" ? panel.placeholder.trim() : "";
+  const baseImage = base ?? (legacyLabel ? createPlaceholderImage(legacyLabel, getPanelFrameRatio(panel)) : undefined);
+  if (baseImage) {
+    const box = getFillLayout({ ...panel, images: [] }, baseImage) ?? { x: 0, y: 0, width: panel.width, height: panel.height };
+    items.push(createImageItem(baseImage, baseImage.placeholder ?? "Background", box, true));
+  }
+
+  for (const rawLayer of Array.isArray(panel.imageLayers) ? panel.imageLayers : []) {
+    const layer = sanitizePanelImageLayer(rawLayer);
+    if (!layer) {
+      continue;
+    }
+    const layout = getPanelImageLayerLayout({ ...panel, images: [] }, layer, {
+      width: layer.image.naturalWidth ?? panel.width,
+      height: layer.image.naturalHeight ?? panel.height
+    });
+    const item = createImageItem(layer.image, layer.name, layout ?? { x: 0, y: 0, width: panel.width, height: panel.height });
+    items.push({ ...item, id: layer.id, opacity: layer.opacity });
+  }
+  return items;
+}
+
 function sanitizePanel(panel: Panel): Panel {
+  const images = Array.isArray(panel.images)
+    ? panel.images.map((item) => sanitizeImageItem(item)).filter((item): item is ImageItem => Boolean(item))
+    : convertLegacyPanelImages(panel);
+
   return createPanel({
     id: panel.id,
     x: panel.x,
@@ -1447,11 +1764,7 @@ function sanitizePanel(panel: Panel): Panel {
     borderRadius: Math.max(0, panel.borderRadius),
     borderWidth: Math.max(0, panel.borderWidth),
     gap: Math.max(0, panel.gap),
-    image: sanitizePanelImage(panel.image),
-    imageLayers: Array.isArray(panel.imageLayers)
-      ? panel.imageLayers.map((layer) => sanitizePanelImageLayer(layer)).filter((layer): layer is PanelImageLayer => Boolean(layer))
-      : [],
-    placeholder: typeof panel.placeholder === "string" ? panel.placeholder.slice(0, 200) : undefined,
+    images,
     parentId: panel.parentId
   });
 }
@@ -1496,12 +1809,16 @@ function sanitizePage(page: Partial<ProjectPage> | undefined, index: number): Pr
   const fallbackName = `Page ${index + 1}`;
   const safePanels = Array.isArray(page?.panels) ? page.panels.map((entry) => sanitizePanel(entry)) : [];
   const safeBubbles = Array.isArray(page?.bubbles) ? page.bubbles.map((entry) => sanitizeBubble(entry)) : [];
+  const safeImages = Array.isArray(page?.images)
+    ? page.images.map((item) => sanitizeImageItem(item)).filter((item): item is ImageItem => Boolean(item))
+    : [];
 
   return {
     id: page?.id || uuidv4(),
     name: (typeof page?.name === "string" && page.name.trim()) || fallbackName,
     canvas: sanitizeCanvas(page?.canvas),
     panels: safePanels,
+    images: safeImages,
     bubbles: safeBubbles
   };
 }
@@ -1682,30 +1999,27 @@ function replacePanel(panels: Panel[], id: string, patch: Partial<Panel>): Panel
       return panel;
     }
 
-    const nextPanel = sanitizePanel({
-      ...panel,
-      ...patch,
-      image: patch.image === undefined ? panel.image : patch.image
-    });
-
-    if (!nextPanel.image?.crop) {
-      return nextPanel;
-    }
-
+    const nextPanel = sanitizePanel({ ...panel, ...patch });
     const previousRatio = getPanelFrameRatio(panel);
     const nextRatio = getPanelFrameRatio(nextPanel);
     if (Math.abs(previousRatio - nextRatio) < 0.000001) {
       return nextPanel;
     }
 
-    const naturalWidth = Math.max(1, nextPanel.image.naturalWidth ?? nextPanel.width);
-    const naturalHeight = Math.max(1, nextPanel.image.naturalHeight ?? nextPanel.height);
+    // Fill images keep covering the panel: adjust their crop to the panel's new proportions.
     return {
       ...nextPanel,
-      image: {
-        ...nextPanel.image,
-        crop: normalizeCropToRatio(nextPanel.image.crop, naturalWidth, naturalHeight, nextRatio)
-      }
+      images: nextPanel.images.map((item) => {
+        if (!item.fill || !item.image.crop) {
+          return item;
+        }
+        const naturalWidth = Math.max(1, item.image.naturalWidth ?? nextPanel.width);
+        const naturalHeight = Math.max(1, item.image.naturalHeight ?? nextPanel.height);
+        return {
+          ...item,
+          image: { ...item.image, crop: normalizeCropToRatio(item.image.crop, naturalWidth, naturalHeight, nextRatio) }
+        };
+      })
     };
   });
 }
@@ -1790,7 +2104,7 @@ function clonePanelWithNewIds(panel: Panel, offset: number): Panel {
     x: panel.x + offset,
     y: panel.y + offset,
     parentId: undefined,
-    imageLayers: copy.imageLayers?.map((layer) => ({ ...layer, id: uuidv4() }))
+    images: copy.images.map((item) => ({ ...item, id: uuidv4() }))
   };
 }
 
@@ -1820,19 +2134,87 @@ function insertClonedItem(
   }
   return {
     ...historyState,
-    selection: item.kind === "panel" ? { kind: "panel", id: item.panel.id } : { kind: "bubble", id: item.bubble.id },
-    activeLayerId: undefined
+    selection: item.kind === "panel" ? { kind: "panel", id: item.panel.id } : { kind: "bubble", id: item.bubble.id }
   };
 }
 
-/** The selected panel's active image layer, if there is one. */
-export function getActiveLayer(state: Pick<EditorStore, "project" | "selection" | "activeLayerId">) {
-  if (!state.activeLayerId || state.selection?.kind !== "panel") {
+/** The new picture fits inside the old one's box, centered on the same spot; rotation, flips, and opacity stay. */
+function fitReplacementIntoBox(item: ImageItem, panel: Panel | undefined, image: ImageItem["image"]): ImageItem {
+  const box = getImageItemBox(item, panel);
+  const fitted = fitInside(box, image.naturalWidth ?? box.width, image.naturalHeight ?? box.height);
+  return { ...item, image, ...fitted, fill: item.fill };
+}
+
+/** Finds the list an image lives in and the image itself. */
+function findImage(project: Project, ref: ImageRef): { item: ImageItem; panel?: Panel } | undefined {
+  const page = getActivePage(project);
+  if (ref.panelId) {
+    const panel = findPanel(project, ref.panelId);
+    const item = panel?.images.find((entry) => entry.id === ref.imageId);
+    return panel && item ? { item, panel } : undefined;
+  }
+  const item = page.images.find((entry) => entry.id === ref.imageId);
+  return item ? { item } : undefined;
+}
+
+/** Applies a change to the image list that holds `ref` (a panel's images or the active page's images). */
+function updateImageList(project: Project, ref: ImageRef, updater: (items: ImageItem[], panel?: Panel) => ImageItem[]): Project | null {
+  if (ref.panelId) {
+    return updateProjectPanelById(project, ref.panelId, (panel) => ({ ...panel, images: updater(panel.images, panel) }));
+  }
+  if (!getActivePage(project).images.some((entry) => entry.id === ref.imageId)) {
+    return null;
+  }
+  return updateActivePage(project, (page) => ({ ...page, images: updater(page.images) }));
+}
+
+function updateImageItem(project: Project, ref: ImageRef, updater: (item: ImageItem, panel?: Panel) => ImageItem): Project | null {
+  return updateImageList(project, ref, (items, panel) => items.map((item) => (item.id === ref.imageId ? updater(item, panel) : item)));
+}
+
+/** Converts a point from a panel's own coordinates to page coordinates (rotation included, skew ignored). */
+function panelPointToPage(panel: Panel, point: { x: number; y: number }) {
+  const center = getPanelCenter(panel);
+  return rotatePointAround({ x: panel.x + point.x, y: panel.y + point.y }, center, panel.rotation);
+}
+
+function pagePointToPanel(panel: Panel, point: { x: number; y: number }) {
+  const center = getPanelCenter(panel);
+  const unrotated = rotatePointAround(point, center, -panel.rotation);
+  return { x: unrotated.x - panel.x, y: unrotated.y - panel.y };
+}
+
+/** Width and height of a newly created missing asset, in pixels. */
+const ASSET_DEFAULT_SIZE = 250;
+
+/** The next free number for a default asset name ("Missing asset 1", "Missing asset 2", ...) in the whole project. */
+function getNextAssetNumber(project: Project): number {
+  let highest = 0;
+  for (const page of project.pages) {
+    const items = [...page.images, ...page.panels.flatMap((panel) => panel.images)];
+    for (const item of items) {
+      const match = /^Missing asset (\d+)$/.exec(item.image.placeholder ?? "");
+      if (match) {
+        highest = Math.max(highest, Number(match[1]));
+      }
+    }
+  }
+  return highest + 1;
+}
+
+/** The selected image (and the panel it is in, if any). */
+export function getSelectedImage(state: Pick<EditorStore, "project" | "selection">) {
+  const selection = state.selection;
+  if (selection?.kind !== "image") {
     return undefined;
   }
-  const panel = findPanel(state.project, state.selection.id);
-  const layer = panel?.imageLayers?.find((entry) => entry.id === state.activeLayerId);
-  return panel && layer ? { panel, layer } : undefined;
+  const ref: ImageRef = { panelId: selection.panelId, imageId: selection.id };
+  const found = findImage(state.project, ref);
+  return found ? { ref, ...found } : undefined;
+}
+
+function imageSelection(ref: ImageRef): Selection {
+  return { kind: "image", id: ref.imageId, panelId: ref.panelId };
 }
 
 /** A base image that points at a project file that could not be loaded (it was not turned into a blob: or data: URL). */
@@ -1946,6 +2328,7 @@ async function runSaveProjectFlow(
       projectDirectoryHandle: targetDirectory,
       projectDirectoryName: targetDirectory.name,
       projectJsonFileHandle: undefined,
+      projectFileName: PROJECT_JSON_FILENAME,
       savedHistoryMarker: getHistoryMarker(state.historyPast),
       assetRefMap: nextAssetRefMap,
       transientObjectUrls: nextTransientObjectUrls
@@ -1983,7 +2366,7 @@ async function runSaveImportedJsonFlow(set: EditorStoreSetter, get: EditorStoreG
       ...state.busy,
       savingProject: true
     },
-    ...withNotice(state, "Updating imported project JSON...")
+    ...withNotice(state, "Saving project...")
   }));
 
   try {
@@ -1998,7 +2381,7 @@ async function runSaveImportedJsonFlow(set: EditorStoreSetter, get: EditorStoreG
 
     await writeJsonToFileHandle(fileHandle, materialized.document);
     set({ savedHistoryMarker: getHistoryMarker(state.historyPast) });
-    get().setNotice(`Project saved to imported JSON file: ${fileHandle.name}`);
+    get().setNotice(`Project saved to ${fileHandle.name}`);
   } catch (error) {
     get().setNotice(error instanceof Error ? error.message : "Project save failed");
   } finally {
@@ -2011,11 +2394,99 @@ async function runSaveImportedJsonFlow(set: EditorStoreSetter, get: EditorStoreG
   }
 }
 
+/**
+ * Imports image files into a panel (`panelId`) or onto the active page.
+ * In an empty panel the first image fills the panel; other images are fitted inside, in the middle.
+ */
+async function importImageFiles(set: EditorStoreSetter, get: EditorStoreGetter, files: File[], panelId: string | undefined): Promise<void> {
+  const imageFiles = files.filter((file) => file.type.startsWith("image/"));
+  if (imageFiles.length === 0) {
+    get().setNotice("Choose one or more image files");
+    return;
+  }
+  if (get().busy.uploadingPanelId) {
+    get().setNotice("Wait for the current image import to finish");
+    return;
+  }
+  if (panelId && !findPanel(get().project, panelId)) {
+    get().setNotice("Panel not found");
+    return;
+  }
+
+  const busyKey = panelId ?? "page";
+  set((state) => ({
+    busy: { ...state.busy, uploadingPanelId: busyKey },
+    ...withNotice(state, `Importing ${imageFiles.length} image${imageFiles.length === 1 ? "" : "s"}...`)
+  }));
+
+  const uploaded: Array<{ name: string; result: Awaited<ReturnType<typeof uploadLocalImage>> }> = [];
+  try {
+    for (const file of imageFiles) {
+      uploaded.push({ name: file.name, result: await uploadLocalImage(file) });
+    }
+
+    set((state) => {
+      const page = getActivePage(state.project);
+      const panel = panelId ? findPanel(state.project, panelId) : undefined;
+      const items = uploaded.map(({ name, result }, index) => {
+        const image: ImageItem["image"] = {
+          original: result.url,
+          naturalWidth: result.naturalWidth,
+          naturalHeight: result.naturalHeight,
+          mimeType: result.mimeType,
+          preserveTransparency: result.preserveTransparency
+        };
+        const cascade = index * 0.04;
+        if (panel) {
+          if (panel.images.length === 0 && index === 0) {
+            return createImageItem(image, name, getFillLayout(panel, image) ?? { x: 0, y: 0, width: panel.width, height: panel.height }, true);
+          }
+          const box = { x: panel.width * (0.1 + cascade), y: panel.height * (0.1 + cascade), width: panel.width * 0.8, height: panel.height * 0.8 };
+          return createImageItem(image, name, fitInside(box, result.naturalWidth, result.naturalHeight));
+        }
+        const box = {
+          x: page.canvas.width * (0.3 + cascade),
+          y: page.canvas.height * (0.3 + cascade),
+          width: page.canvas.width * 0.4,
+          height: page.canvas.height * 0.4
+        };
+        return createImageItem(image, name, fitInside(box, result.naturalWidth, result.naturalHeight));
+      });
+
+      const nextProject = panel
+        ? updateProjectPanelById(state.project, panel.id, (entry) => ({ ...entry, images: [...entry.images, ...items] }))
+        : updateActivePage(state.project, (entry) => ({ ...entry, images: [...entry.images, ...items] }));
+      const where = panel ? "the panel" : "the page";
+      const historyState = nextProject
+        ? withHistory(state, nextProject, `Imported ${items.length} image${items.length === 1 ? "" : "s"} into ${where}`)
+        : null;
+      if (!historyState) {
+        revokeObjectUrls(uploaded.map(({ result }) => result.url));
+        return { ...withNotice(state, panel ? "Panel no longer exists" : "Image import failed") };
+      }
+      const last = items[items.length - 1];
+      return {
+        ...historyState,
+        selection: last ? imageSelection({ panelId: panel?.id, imageId: last.id }) : state.selection,
+        transientObjectUrls: uploaded.reduce((urls, { result }) => appendTransientObjectUrl(urls, result.url), state.transientObjectUrls)
+      };
+    });
+  } catch (error) {
+    revokeObjectUrls(uploaded.map(({ result }) => result.url));
+    get().setNotice(`Image import failed: ${error instanceof Error ? error.message : "unknown error"}`);
+  } finally {
+    set((state) => ({ busy: { ...state.busy, uploadingPanelId: undefined } }));
+  }
+}
+
 export const useEditorStore = create<EditorStore>((set, get) => ({
   project: createEmptyProject(),
   projectDirectoryHandle: undefined,
   projectDirectoryName: undefined,
   projectJsonFileHandle: undefined,
+  workspaceFolder: undefined,
+  folderRevision: 0,
+  sidebarMode: getInitialSidebarMode(),
   assetRefMap: {},
   transientObjectUrls: [],
   themeMode: getInitialThemeMode(),
@@ -2039,6 +2510,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     set((state) => ({
       ...withNotice(state, notice)
     }));
+  },
+
+  setSidebarMode: (mode) => {
+    persistSidebarMode(mode);
+    set({ sidebarMode: mode });
   },
 
   setThemeMode: (mode) => {
@@ -2072,7 +2548,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         historyPast: nextPast,
         historyFuture: nextFuture,
         selection: undefined,
-        activeLayerId: undefined,
         ...withNotice(state, `Undid: ${entry.message}`)
       };
     });
@@ -2095,7 +2570,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         historyPast: nextPast,
         historyFuture: nextFuture,
         selection: undefined,
-        activeLayerId: undefined,
         ...withNotice(state, `Redid: ${entry.message}`)
       };
     });
@@ -2474,14 +2948,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   selectPanel: (id) => {
-    set((state) => ({
+    set({
       selection: {
         kind: "panel",
         id
-      },
-      // Keep the active image layer only while the same panel stays selected.
-      activeLayerId: state.selection?.kind === "panel" && state.selection.id === id ? state.activeLayerId : undefined
-    }));
+      }
+    });
   },
 
   selectBubble: (id) => {
@@ -2489,37 +2961,22 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       selection: {
         kind: "bubble",
         id
-      },
-      activeLayerId: undefined
+      }
     });
   },
 
   clearSelection: () => {
-    set({ selection: undefined, activeLayerId: undefined });
+    set({ selection: undefined });
   },
 
-  setActiveLayer: (layerId) => {
-    set((state) => {
-      if (layerId === undefined) {
-        return state.activeLayerId === undefined ? state : { activeLayerId: undefined };
-      }
-      const panel = state.selection?.kind === "panel" ? findPanel(state.project, state.selection.id) : undefined;
-      const layer = panel?.imageLayers?.find((entry) => entry.id === layerId);
-      if (!layer) {
-        return state;
-      }
-      return {
-        activeLayerId: layerId,
-        ...withNotice(state, `Moving layer "${layer.name}": drag it on the canvas or use the arrow keys. Press Esc when done`)
-      };
-    });
+  selectImage: (ref) => {
+    set((state) => (findImage(state.project, ref) ? { selection: imageSelection(ref) } : state));
   },
 
   deleteSelection: () => {
-    const activeLayer = getActiveLayer(get());
-    if (activeLayer) {
-      // With a layer active, Delete removes that layer, not the whole panel.
-      get().removePanelImageLayer(activeLayer.panel.id, activeLayer.layer.id);
+    const selectedImage = getSelectedImage(get());
+    if (selectedImage) {
+      get().removeImage(selectedImage.ref);
       return;
     }
 
@@ -2581,6 +3038,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (!selection) {
         return { ...withNotice(state, "Select a panel or text box to copy") };
       }
+      if (selection.kind === "image") {
+        return { ...withNotice(state, "Images can't be copied yet. Use Import image to add it again") };
+      }
       const page = getActivePage(state.project);
       if (selection.kind === "panel") {
         const panel = page.panels.find((entry) => entry.id === selection.id);
@@ -2622,6 +3082,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (!selection) {
         return { ...withNotice(state, "Select a panel or text box to duplicate") };
       }
+      if (selection.kind === "image") {
+        return { ...withNotice(state, "Images can't be duplicated yet") };
+      }
       const page = getActivePage(state.project);
       if (selection.kind === "panel") {
         const panel = page.panels.find((entry) => entry.id === selection.id);
@@ -2644,17 +3107,17 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (!selection) {
         return state;
       }
-      const activeLayer = getActiveLayer(state);
-      if (activeLayer) {
-        const { panel, layer } = activeLayer;
-        const nextProject = updateProjectPanelById(state.project, panel.id, (entry) => ({
-          ...entry,
-          imageLayers: (entry.imageLayers ?? []).map((item) => (item.id === layer.id ? { ...item, x: item.x + dx, y: item.y + dy } : item))
-        }));
+      if (selection.kind === "image") {
+        const ref: ImageRef = { panelId: selection.panelId, imageId: selection.id };
+        const nextProject = updateImageItem(state.project, ref, (item, panel) => {
+          // Moving a fill image turns it into a normal image at its current spot.
+          const box = item.fill ? getImageItemBox(item, panel) : item;
+          return { ...item, x: box.x + dx, y: box.y + dy, width: box.width, height: box.height, fill: undefined };
+        });
         if (!nextProject) {
           return state;
         }
-        return withHistory(state, nextProject, "Moved image layer with arrow keys", `nudge-layer-${layer.id}`) ?? state;
+        return withHistory(state, nextProject, "Moved image with arrow keys", `nudge-image-${selection.id}`) ?? state;
       }
       const page = getActivePage(state.project);
       if (selection.kind === "panel") {
@@ -2680,29 +3143,262 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     });
   },
 
-  setPanelPlaceholder: (id, placeholder) => {
+  addPlaceholderImage: (panelId, name) => {
     set((state) => {
-      const nextProject = updateProjectPanelById(state.project, id, (panel) => ({
-        ...panel,
-        placeholder: placeholder.slice(0, 200) || undefined
-      }));
+      const page = getActivePage(state.project);
+      const panel = panelId ? findPanel(state.project, panelId) : undefined;
+      if (panelId && !panel) {
+        return state;
+      }
+      const label = name.trim() || `Missing asset ${getNextAssetNumber(state.project)}`;
+      const image = createPlaceholderImage(label, 1);
+      // New assets are 250 x 250, centered in the panel (or on the page when no panel is selected).
+      const area = panel ? { width: panel.width, height: panel.height } : page.canvas;
+      const item = createImageItem(image, label, {
+        x: Math.round((area.width - ASSET_DEFAULT_SIZE) / 2),
+        y: Math.round((area.height - ASSET_DEFAULT_SIZE) / 2),
+        width: ASSET_DEFAULT_SIZE,
+        height: ASSET_DEFAULT_SIZE
+      });
+      const ref: ImageRef = { panelId, imageId: item.id };
+      const nextProject = panel
+        ? updateProjectPanelById(state.project, panel.id, (entry) => ({ ...entry, images: [...entry.images, item] }))
+        : updateActivePage(state.project, (entry) => ({ ...entry, images: [...entry.images, item] }));
       if (!nextProject) {
         return state;
       }
-      return withHistory(state, nextProject, "Renamed panel placeholder", `placeholder-${id}`) ?? state;
+      const historyState = withHistory(state, nextProject, `Added "${label}"`);
+      if (!historyState) {
+        return state;
+      }
+      return { ...historyState, selection: imageSelection(ref) };
     });
   },
 
-  removePanelBaseImage: (id) => {
+  renamePlaceholderImage: (ref, name) => {
     set((state) => {
-      const nextProject = updateProjectPanelById(state.project, id, (panel) => ({
-        ...panel,
-        image: undefined
+      const nextProject = updateImageItem(state.project, ref, (item) =>
+        item.image.placeholder === undefined
+          ? item
+          : { ...item, name: normalizePlaceholderName(name).trim() || "Missing asset", image: renamePlaceholderImage(item.image, name) }
+      );
+      if (!nextProject) {
+        return state;
+      }
+      return withHistory(state, nextProject, "Renamed asset", `rename-asset-${ref.imageId}`) ?? state;
+    });
+  },
+
+  updateImage: (ref, patch) => {
+    set((state) => {
+      const nextProject = updateImageItem(state.project, ref, (item, panel) => {
+        // Changing position or size of a fill image turns it into a normal image, starting from where it is drawn.
+        const movesBox = "x" in patch || "y" in patch || "width" in patch || "height" in patch || "rotation" in patch;
+        const base = movesBox && item.fill ? { ...item, ...getImageItemBox(item, panel), fill: undefined } : item;
+        const next = sanitizeImageItem({ ...base, ...patch, id: item.id, image: item.image });
+        return next ?? item;
+      });
+      if (!nextProject) {
+        return state;
+      }
+      const key = Object.keys(patch).sort().join(",");
+      if (key === "temporary") {
+        // A switch, not a slider: each click is its own undo step.
+        return withHistory(state, nextProject, patch.temporary ? "Marked image as temporary" : "Image is no longer temporary") ?? state;
+      }
+      return withHistory(state, nextProject, "Adjusted image", `image-${ref.imageId}-${key}`) ?? state;
+    });
+  },
+
+  moveImageOrder: (ref, direction) => {
+    set((state) => {
+      const nextProject = updateImageList(state.project, ref, (items) => {
+        const list = [...items];
+        const index = list.findIndex((item) => item.id === ref.imageId);
+        const target = direction === "up" ? index + 1 : index - 1;
+        if (index < 0 || target < 0 || target >= list.length) {
+          return items;
+        }
+        [list[index], list[target]] = [list[target], list[index]];
+        return list;
+      });
+      if (!nextProject) {
+        return state;
+      }
+      return withHistory(state, nextProject, direction === "up" ? "Brought image forward" : "Sent image back") ?? state;
+    });
+  },
+
+  removeImage: (ref) => {
+    set((state) => {
+      const nextProject = updateImageList(state.project, ref, (items) => items.filter((item) => item.id !== ref.imageId));
+      if (!nextProject) {
+        return state;
+      }
+      const historyState = withHistory(state, nextProject, "Removed image");
+      if (!historyState) {
+        return state;
+      }
+      const wasSelected = state.selection?.kind === "image" && state.selection.id === ref.imageId;
+      if (!wasSelected) {
+        return historyState;
+      }
+      // After removing the selected image, the panel it was in (if any) is selected.
+      return { ...historyState, selection: ref.panelId ? { kind: "panel", id: ref.panelId } : undefined };
+    });
+  },
+
+  replaceImage: async (ref, file) => {
+    if (!file.type.startsWith("image/")) {
+      get().setNotice("Choose an image file");
+      return;
+    }
+    let uploaded: Awaited<ReturnType<typeof uploadLocalImage>>;
+    try {
+      uploaded = await uploadLocalImage(file);
+    } catch (error) {
+      get().setNotice(`Image import failed: ${error instanceof Error ? error.message : "unknown error"}`);
+      return;
+    }
+
+    set((state) => {
+      const image: ImageItem["image"] = {
+        original: uploaded.url,
+        naturalWidth: uploaded.naturalWidth,
+        naturalHeight: uploaded.naturalHeight,
+        mimeType: uploaded.mimeType,
+        preserveTransparency: uploaded.preserveTransparency
+      };
+      const nextProject = updateImageItem(state.project, ref, (item, panel) => ({
+        ...fitReplacementIntoBox(item, panel, image),
+        name: file.name || item.name,
+        // The new picture is the real one, so the image is no longer a temporary stand-in.
+        temporary: undefined
+      }));
+      const historyState = nextProject ? withHistory(state, nextProject, `Replaced image with ${file.name}`) : null;
+      if (!historyState) {
+        revokeObjectUrls([uploaded.url]);
+        return state;
+      }
+      return { ...historyState, transientObjectUrls: appendTransientObjectUrl(state.transientObjectUrls, uploaded.url) };
+    });
+  },
+
+  setImageFill: (ref) => {
+    set((state) => {
+      if (!ref.panelId) {
+        return state;
+      }
+      const nextProject = updateImageItem(state.project, ref, (item, panel) => {
+        const box = panel ? getFillLayout(panel, item.image) : null;
+        return { ...item, ...(box ? { x: box.x, y: box.y, width: box.width, height: box.height } : {}), rotation: 0, fill: true };
+      });
+      if (!nextProject) {
+        return state;
+      }
+      return withHistory(state, nextProject, "Image now fills the panel") ?? state;
+    });
+  },
+
+  moveImageOutOfPanel: (ref) => {
+    set((state) => {
+      const found = ref.panelId ? findImage(state.project, ref) : undefined;
+      if (!found?.panel) {
+        return state;
+      }
+      const { item, panel } = found;
+      const box = getImageItemBox(item, panel);
+      const center = panelPointToPage(panel, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      const moved: ImageItem = {
+        ...item,
+        x: center.x - box.width / 2,
+        y: center.y - box.height / 2,
+        width: box.width,
+        height: box.height,
+        rotation: normalizePanelRotation(item.rotation + panel.rotation),
+        fill: undefined
+      };
+      let nextProject = updateProjectPanelById(state.project, panel.id, (entry) => ({
+        ...entry,
+        images: entry.images.filter((image) => image.id !== item.id)
       }));
       if (!nextProject) {
         return state;
       }
-      return withHistory(state, nextProject, "Removed base image") ?? state;
+      nextProject = updateActivePage(nextProject, (page) => ({ ...page, images: [...page.images, moved] }));
+      const historyState = withHistory(state, nextProject, "Moved image out of the panel");
+      if (!historyState) {
+        return state;
+      }
+      return { ...historyState, selection: imageSelection({ imageId: item.id }) };
+    });
+  },
+
+  moveImageIntoPanel: (ref) => {
+    set((state) => {
+      const page = getActivePage(state.project);
+      const item = !ref.panelId ? page.images.find((entry) => entry.id === ref.imageId) : undefined;
+      if (!item) {
+        return state;
+      }
+      const centerOnPage = { x: item.x + item.width / 2, y: item.y + item.height / 2 };
+      // The topmost panel under the image's center.
+      const panel = [...page.panels].reverse().find((entry) => {
+        const local = pagePointToPanel(entry, centerOnPage);
+        return local.x >= 0 && local.y >= 0 && local.x <= entry.width && local.y <= entry.height;
+      });
+      if (!panel) {
+        return { ...withNotice(state, "Move the image over a panel first, then press Move into panel") };
+      }
+      const center = pagePointToPanel(panel, centerOnPage);
+      const moved: ImageItem = {
+        ...item,
+        x: center.x - item.width / 2,
+        y: center.y - item.height / 2,
+        rotation: normalizePanelRotation(item.rotation - panel.rotation)
+      };
+      let nextProject = updateActivePage(state.project, (entry) => ({ ...entry, images: entry.images.filter((image) => image.id !== item.id) }));
+      nextProject = updateProjectPanelById(nextProject, panel.id, (entry) => ({ ...entry, images: [...entry.images, moved] })) ?? nextProject;
+      const historyState = withHistory(state, nextProject, "Moved image into the panel");
+      return historyState ? { ...historyState, selection: imageSelection({ panelId: panel.id, imageId: item.id }) } : state;
+    });
+  },
+
+  setImageCrop: (ref, crop) => {
+    set((state) => {
+      const nextProject = updateImageItem(state.project, ref, (item) => {
+        const naturalWidth = Math.max(1, item.image.naturalWidth ?? item.width);
+        const naturalHeight = Math.max(1, item.image.naturalHeight ?? item.height);
+        const width = clamp(crop.width, 1, naturalWidth);
+        const height = clamp(crop.height, 1, naturalHeight);
+        return {
+          ...item,
+          image: {
+            ...item.image,
+            crop: {
+              x: clamp(crop.x, 0, Math.max(0, naturalWidth - width)),
+              y: clamp(crop.y, 0, Math.max(0, naturalHeight - height)),
+              width,
+              height,
+              scale: clamp(crop.scale, 0.1, 4)
+            }
+          }
+        };
+      });
+      if (!nextProject) {
+        return state;
+      }
+      return withHistory(state, nextProject, "Updated image crop") ?? state;
+    });
+  },
+
+  resetImageCrop: (ref) => {
+    set((state) => {
+      const nextProject = updateImageItem(state.project, ref, (item) => ({ ...item, image: { ...item.image, crop: undefined } }));
+      if (!nextProject) {
+        return state;
+      }
+      return withHistory(state, nextProject, "Reset image crop") ?? state;
     });
   },
 
@@ -2833,283 +3529,35 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     });
   },
 
-  setPanelCrop: (id, crop) => {
-    set((state) => {
-      const activePage = getActivePage(state.project);
-      const panel = activePage.panels.find((entry) => entry.id === id);
-      if (!panel?.image?.original) {
-        return state;
-      }
-
-      const naturalWidth = Math.max(1, panel.image.naturalWidth ?? panel.width);
-      const naturalHeight = Math.max(1, panel.image.naturalHeight ?? panel.height);
-      const width = clamp(crop.width, 1, naturalWidth);
-      const height = clamp(crop.height, 1, naturalHeight);
-
-      const nextCrop: CropConfig = {
-        x: clamp(crop.x, 0, Math.max(0, naturalWidth - width)),
-        y: clamp(crop.y, 0, Math.max(0, naturalHeight - height)),
-        width,
-        height,
-        scale: clamp(crop.scale, 0.1, 4)
-      };
-
-      const nextProject = updateActivePage(state.project, (page) => ({
-        ...page,
-        panels: page.panels.map((entry) => {
-          if (entry.id !== id || !entry.image) {
-            return entry;
-          }
-          return {
-            ...entry,
-            image: {
-              ...entry.image,
-              crop: nextCrop
-            }
-          };
-        })
-      }));
-
-      const historyState = withHistory(state, nextProject, "Updated image crop");
-      if (!historyState) {
-        return state;
-      }
-
-      return {
-        ...historyState
-      };
-    });
+  importLocalImagesToPanel: async (id, files) => {
+    await importImageFiles(set, get, files, id);
   },
 
-  resetPanelCrop: (id) => {
-    set((state) => {
-      const activePage = getActivePage(state.project);
-      const target = activePage.panels.find((panel) => panel.id === id);
-      if (!target?.image?.crop) {
-        return state;
-      }
-
-      const nextProject = updateActivePage(state.project, (page) => ({
-        ...page,
-        panels: page.panels.map((panel) => {
-          if (panel.id !== id || !panel.image) {
-            return panel;
-          }
-          return {
-            ...panel,
-            image: {
-              ...panel.image,
-              crop: undefined
-            }
-          };
-        })
-      }));
-
-      const historyState = withHistory(state, nextProject, "Reset image crop");
-      if (!historyState) {
-        return state;
-      }
-
-      return {
-        ...historyState
-      };
-    });
-  },
-
-  importLocalImagesToPanel: async (id, files, options) => {
-    const imageFiles = files.filter((file) => file.type.startsWith("image/"));
-    if (imageFiles.length === 0) {
-      get().setNotice("Choose one or more image files");
-      return;
-    }
-
-    if (get().busy.uploadingPanelId) {
-      get().setNotice("Wait for the current image import to finish");
-      return;
-    }
-
-    if (!findPanel(get().project, id)) {
-      get().setNotice("Panel not found");
-      return;
-    }
-
-    set((state) => ({
-      busy: {
-        ...state.busy,
-        uploadingPanelId: id
-      },
-      ...withNotice(state, `Importing ${imageFiles.length} image${imageFiles.length === 1 ? "" : "s"}...`)
-    }));
-
-    const uploaded: Array<{ name: string; result: Awaited<ReturnType<typeof uploadLocalImage>> }> = [];
-    try {
-      for (const file of imageFiles) {
-        uploaded.push({
-          name: file.name,
-          result: await uploadLocalImage(file)
-        });
-      }
-
-      set((state) => {
-        const nextProject = updateProjectPanelById(state.project, id, (entry) => {
-          // A missing base image is replaced instead of keeping a broken image under the new layers.
-          const replaceBase = options?.replaceBase || isUnresolvedImageRef(entry.image?.original);
-          let nextBaseImage = replaceBase ? undefined : entry.image;
-          const nextLayers = [...(entry.imageLayers ?? [])];
-
-          uploaded.forEach(({ name, result }) => {
-            const image = {
-              original: result.url,
-              naturalWidth: result.naturalWidth,
-              naturalHeight: result.naturalHeight,
-              mimeType: result.mimeType,
-              preserveTransparency: result.preserveTransparency
-            };
-
-            if (!nextBaseImage) {
-              nextBaseImage = image;
-            } else {
-              nextLayers.push({
-                id: uuidv4(),
-                name: name || `Image Layer ${nextLayers.length + 1}`,
-                image,
-                x: 0,
-                y: 0,
-                scale: 1,
-                opacity: 1
-              });
-            }
-          });
-
-          return {
-            ...entry,
-            image: nextBaseImage,
-            imageLayers: nextLayers
-          };
-        });
-
-        if (!nextProject) {
-          revokeObjectUrls(uploaded.map(({ result }) => result.url));
-          return {
-            ...withNotice(state, "Panel no longer exists")
-          };
-        }
-
-        const historyState = withHistory(state, nextProject, `Imported ${uploaded.length} image${uploaded.length === 1 ? "" : "s"} as panel layers`);
-        if (!historyState) {
-          revokeObjectUrls(uploaded.map(({ result }) => result.url));
-          return state;
-        }
-
-        return {
-          ...historyState,
-          transientObjectUrls: uploaded.reduce(
-            (urls, { result }) => appendTransientObjectUrl(urls, result.url),
-            state.transientObjectUrls
-          )
-        };
-      });
-    } catch (error) {
-      revokeObjectUrls(uploaded.map(({ result }) => result.url));
-      const message = error instanceof Error ? error.message : "Image import failed";
-      get().setNotice(`Image import failed: ${message}`);
-    } finally {
-      set((state) => ({
-        busy: {
-          ...state.busy,
-          uploadingPanelId: undefined
-        }
-      }));
-    }
-  },
-
-  updatePanelImageLayer: (id, layerId, patch) => {
-    set((state) => {
-      const nextProject = updateProjectPanelById(state.project, id, (panel) => ({
-        ...panel,
-        imageLayers: (panel.imageLayers ?? []).map((layer) =>
-          layer.id === layerId
-            ? {
-                ...layer,
-                ...patch,
-                x: patch.x === undefined ? layer.x : Number.isFinite(patch.x) ? patch.x : layer.x,
-                y: patch.y === undefined ? layer.y : Number.isFinite(patch.y) ? patch.y : layer.y,
-                scale: patch.scale === undefined ? layer.scale : clamp(patch.scale, 0.1, 4),
-                opacity: patch.opacity === undefined ? layer.opacity : clamp(patch.opacity, 0, 1)
-              }
-            : layer
-        )
-      }));
-      if (!nextProject) {
-        return state;
-      }
-
-      const historyState = withHistory(state, nextProject, "Adjusted image layer");
-      return historyState ?? state;
-    });
-  },
-
-  movePanelImageLayer: (id, layerId, direction) => {
-    set((state) => {
-      const nextProject = updateProjectPanelById(state.project, id, (panel) => {
-        const layers = [...(panel.imageLayers ?? [])];
-        const index = layers.findIndex((layer) => layer.id === layerId);
-        const targetIndex = direction === "up" ? index - 1 : index + 1;
-        if (index < 0 || targetIndex < 0 || targetIndex >= layers.length) {
-          return panel;
-        }
-        [layers[index], layers[targetIndex]] = [layers[targetIndex], layers[index]];
-        return {
-          ...panel,
-          imageLayers: layers
-        };
-      });
-      if (!nextProject) {
-        return state;
-      }
-
-      const historyState = withHistory(state, nextProject, direction === "up" ? "Moved image layer up" : "Moved image layer down");
-      return historyState ?? state;
-    });
-  },
-
-  removePanelImageLayer: (id, layerId) => {
-    set((state) => {
-      const nextProject = updateProjectPanelById(state.project, id, (panel) => ({
-        ...panel,
-        imageLayers: (panel.imageLayers ?? []).filter((layer) => layer.id !== layerId)
-      }));
-      if (!nextProject) {
-        return state;
-      }
-
-      const historyState = withHistory(state, nextProject, "Removed image layer");
-      if (!historyState) {
-        return state;
-      }
-      return {
-        ...historyState,
-        activeLayerId: state.activeLayerId === layerId ? undefined : state.activeLayerId
-      };
-    });
+  importImagesToPage: async (files) => {
+    await importImageFiles(set, get, files, undefined);
   },
 
   saveProject: async () => {
-    const fileHandle = get().projectJsonFileHandle;
-    if (fileHandle) {
-      await runSaveImportedJsonFlow(set, get, fileHandle);
-      return;
+    const state = get();
+    if (state.projectJsonFileHandle) {
+      // Overwrites the project file that is open.
+      await runSaveImportedJsonFlow(set, get, state.projectJsonFileHandle);
+    } else if (!state.projectDirectoryHandle && state.workspaceFolder?.handle) {
+      // A new project while a folder is open: save it into that folder as its own file.
+      await runSaveNewJsonIntoFolder(set, get, state.workspaceFolder.handle);
+    } else {
+      await runSaveProjectFlow(set, get, {
+        forcePickDirectory: false
+      });
     }
-
-    await runSaveProjectFlow(set, get, {
-      forcePickDirectory: false
-    });
+    set((current) => ({ folderRevision: current.folderRevision + 1 }));
   },
 
   saveProjectAs: async () => {
     await runSaveProjectFlow(set, get, {
       forcePickDirectory: true
     });
+    set((current) => ({ folderRevision: current.folderRevision + 1 }));
   },
 
   exportProjectJson: async () => {
@@ -3132,9 +3580,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       }
 
       const filename = createProjectDownloadFilename(state.project.name);
-      triggerJsonDownload(filename, materialized.document);
-      set({ savedHistoryMarker: getHistoryMarker(state.historyPast) });
-      get().setNotice(`Project JSON downloaded: ${filename}`);
+      const saved = await saveExportFile(new Blob([JSON.stringify(materialized.document, null, 2)], { type: "application/json" }), filename);
+      get().setNotice(saved.inFolder ? `Project JSON saved to ${saved.where}/${filename}` : `Project JSON downloaded: ${filename}`);
     } catch (error) {
       get().setNotice(error instanceof Error ? error.message : "Project JSON export failed");
     } finally {
@@ -3176,71 +3623,23 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         ...state.busy,
         loadingProject: true
       },
-      ...withNotice(state, "Loading project...")
+      ...withNotice(state, "Opening folder...")
     }));
 
     try {
-      if (!hasDirectoryPicker()) {
-        await loadProjectJsonFromFile(set, get);
+      const folder = await pickWorkspaceFolder();
+      if (!folder) {
+        get().setNotice("Open folder canceled");
         return;
       }
-
-      const selectedDirectory = await pickProjectDirectory();
-      if (!selectedDirectory) {
-        get().setNotice("Load canceled");
-        return;
+      set((state) => ({ workspaceFolder: folder, sidebarMode: "folder", folderRevision: state.folderRevision + 1 }));
+      persistSidebarMode("folder");
+      if (folder.handle) {
+        void rememberFolder({ handle: folder.handle });
       }
-
-      const loadedProject = await readJsonFromDirectory(selectedDirectory, PROJECT_JSON_FILENAME);
-      const loadedHistoryLog = await tryReadJsonFromDirectory(selectedDirectory, HISTORY_LOG_FILENAME);
-      const normalized = normalizeLoadedState(mergeProjectAndHistoryDocuments(loadedProject, loadedHistoryLog));
-      if (!normalized) {
-        get().setNotice("Invalid project data format");
-        return;
-      }
-
-      const materialized = await materializeProjectAssetsForLoad(normalized, selectedDirectory);
-      revokeObjectUrls(get().transientObjectUrls);
-
-      const baseNotice =
-        normalized.source === "v2"
-          ? `Project loaded: restored ${normalized.historyPast.length} undo records, ${normalized.historyFuture.length} redo records, and ${normalized.noticeHistory.length} messages`
-          : "Project loaded: legacy project contains no restorable editing history";
-      const loadNotice =
-        materialized.missingAssetRefs.length > 0
-          ? `${baseNotice}; ${materialized.missingAssetRefs.length} images are missing`
-          : baseNotice;
-
-      const nextNoticeHistory = appendNoticeToHistory(normalized.noticeHistory, loadNotice);
-      const nextRecentTextColors = mergeRecentHexColors(collectProjectTextColors(materialized.project), get().recentTextColors);
-      persistRecentTextColors(nextRecentTextColors);
-
-      set({
-        project: {
-          ...materialized.project,
-          id: materialized.project.id || uuidv4()
-        },
-        historyPast: materialized.historyPast,
-        historyFuture: materialized.historyFuture,
-        savedHistoryMarker: getHistoryMarker(materialized.historyPast),
-        recentTextColors: nextRecentTextColors,
-        noticeHistory: nextNoticeHistory,
-        selection: undefined,
-        notice: loadNotice,
-        projectDirectoryHandle: selectedDirectory,
-        projectDirectoryName: selectedDirectory.name,
-        projectJsonFileHandle: undefined,
-        assetRefMap: materialized.runtimeAssetRefMap,
-        transientObjectUrls: materialized.objectUrls
-      });
+      await openBestProjectInFolder(set, get, folder);
     } catch (error) {
-      const message =
-        error instanceof DOMException && error.name === "NotFoundError"
-          ? `${PROJECT_JSON_FILENAME} was not found in the selected directory`
-          : error instanceof Error
-            ? error.message
-            : "Load failed";
-      get().setNotice(message);
+      get().setNotice(error instanceof Error ? error.message : "Opening the folder failed");
     } finally {
       set((state) => ({
         busy: {
@@ -3249,5 +3648,41 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         }
       }));
     }
+  },
+
+  openFolderProject: async (file) => {
+    const folder = get().workspaceFolder;
+    if (!folder) {
+      return;
+    }
+    set((state) => ({ busy: { ...state.busy, loadingProject: true }, ...withNotice(state, `Opening ${file.name}...`) }));
+    try {
+      await openProjectFileFromFolder(set, get, folder, file);
+    } catch (error) {
+      get().setNotice(error instanceof Error ? error.message : "Load failed");
+    } finally {
+      set((state) => ({ busy: { ...state.busy, loadingProject: false } }));
+    }
+  },
+
+  reopenFolder: async (remembered) => {
+    set((state) => ({ busy: { ...state.busy, loadingProject: true } }));
+    try {
+      if (!(await ensureFolderPermission(remembered.handle, true))) {
+        get().setNotice(`No permission for ${remembered.handle.name}. Use Open Folder to pick it again`);
+        return;
+      }
+      const folder: WorkspaceFolder = { name: remembered.handle.name, handle: remembered.handle };
+      set((state) => ({ workspaceFolder: folder, folderRevision: state.folderRevision + 1 }));
+      await openBestProjectInFolder(set, get, folder, remembered.projectFileName);
+    } catch (error) {
+      get().setNotice(error instanceof Error ? error.message : `Could not open ${remembered.handle.name}`);
+    } finally {
+      set((state) => ({ busy: { ...state.busy, loadingProject: false } }));
+    }
+  },
+
+  refreshFolder: () => {
+    set((state) => ({ folderRevision: state.folderRevision + 1 }));
   }
 }));

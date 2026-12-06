@@ -22,8 +22,37 @@ export type PanelImage = {
   naturalHeight?: number;
   mimeType?: string;
   preserveTransparency?: boolean;
+  /** Set when this is a generated placeholder image: the name shown on it. Replace it with the real file later. */
+  placeholder?: string;
 };
 
+/**
+ * An image on the page or inside a panel.
+ * Position and size are in page pixels for page images, and in the panel's own coordinates for panel images.
+ * `x`/`y` is the top-left corner before rotation; rotation and flips turn around the center.
+ */
+export type ImageItem = {
+  id: string;
+  name: string;
+  image: PanelImage;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  flipX: boolean;
+  flipY: boolean;
+  opacity: number;
+  /** Panel images only: always cover the whole panel, also when the panel is resized. Moving or resizing the image turns it off. */
+  fill?: boolean;
+  /**
+   * A stand-in picture (a rough sketch or reference) that still has to be replaced by the final art.
+   * Shows a TEMP badge in the editor, and exports list it under "Temporary images (to replace)".
+   */
+  temporary?: boolean;
+};
+
+/** Older projects only: image layers on top of a panel's base image. Converted to `ImageItem` when loaded. */
 export type PanelImageLayer = {
   id: string;
   name: string;
@@ -53,9 +82,13 @@ export type Panel = {
   borderColor: string;
   borderRadius: number;
   gap: number;
+  /** Images inside the panel, bottom to top. They are clipped to the panel's shape. */
+  images: ImageItem[];
+  /** Older projects only: the base image. Converted into `images` when loaded. */
   image?: PanelImage;
+  /** Older projects only: layers above the base image. Converted into `images` when loaded. */
   imageLayers?: PanelImageLayer[];
-  /** Visible label shown in the panel while it has no image, or when its image file is missing. */
+  /** Older projects only: a label for an empty panel. Turned into a placeholder image when loaded. */
   placeholder?: string;
   parentId?: string;
 };
@@ -95,6 +128,8 @@ export type ProjectPage = {
   name: string;
   canvas: CanvasConfig;
   panels: Panel[];
+  /** Images placed freely on the page (not inside a panel), bottom to top. Drawn above panels and below text. */
+  images: ImageItem[];
   bubbles: Bubble[];
 };
 
@@ -113,4 +148,10 @@ export type Selection =
   | {
       kind: "bubble";
       id: string;
+    }
+  | {
+      /** An image; `panelId` is set when the image is inside a panel, and left out for images on the page. */
+      kind: "image";
+      id: string;
+      panelId?: string;
     };

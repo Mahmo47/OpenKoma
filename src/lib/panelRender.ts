@@ -1,4 +1,4 @@
-import { CropConfig, Panel, PanelImageLayer } from "../types";
+import { CropConfig, ImageItem, Panel, PanelImage, PanelImageLayer } from "../types";
 import { drawRoundedPolygonPath, getInsetPanelLocalPoints, getPolygonBounds } from "./panelGeometry";
 
 export type PathDrawingContext = Pick<CanvasRenderingContext2D, "moveTo" | "lineTo" | "quadraticCurveTo">;
@@ -70,5 +70,66 @@ export function getPanelImageLayerLayout(panel: Panel, layer: PanelImageLayer, i
     width: imageLayout.drawWidth * layer.scale,
     height: imageLayout.drawHeight * layer.scale,
     cropRect: imageLayout.cropRect
+  };
+}
+
+export type ImageBox = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  cropRect?: CropRect;
+};
+
+/** Where an image is drawn, in its parent's coordinates (the panel for panel images, the page for page images). */
+export function getImageItemBox(item: ImageItem, panel?: Panel): ImageBox {
+  if (item.fill && panel) {
+    const layout = getFillLayout(panel, item.image);
+    if (layout) {
+      return layout;
+    }
+  }
+  const crop = item.image.crop;
+  return {
+    x: item.x,
+    y: item.y,
+    width: item.width,
+    height: item.height,
+    cropRect: crop ? { x: crop.x, y: crop.y, width: crop.width, height: crop.height } : undefined
+  };
+}
+
+/** The box that makes an image cover the whole panel (keeping its proportions), including its crop. */
+export function getFillLayout(panel: Panel, image: PanelImage): ImageBox | null {
+  const layout = getPanelImageLayout(
+    { ...panel, image },
+    { width: image.naturalWidth ?? panel.width, height: image.naturalHeight ?? panel.height }
+  );
+  if (!layout) {
+    return null;
+  }
+  return {
+    x: layout.offsetX,
+    y: layout.offsetY,
+    width: layout.drawWidth,
+    height: layout.drawHeight,
+    cropRect: layout.cropRect
+  };
+}
+
+/** Size of an image scaled to fit inside a box (keeping proportions), centered in that box. */
+export function fitInside(
+  box: { x: number; y: number; width: number; height: number },
+  imageWidth: number,
+  imageHeight: number
+): { x: number; y: number; width: number; height: number } {
+  const scale = Math.min(box.width / Math.max(1, imageWidth), box.height / Math.max(1, imageHeight));
+  const width = Math.max(1, imageWidth * scale);
+  const height = Math.max(1, imageHeight * scale);
+  return {
+    x: box.x + (box.width - width) / 2,
+    y: box.y + (box.height - height) / 2,
+    width,
+    height
   };
 }

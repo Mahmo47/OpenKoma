@@ -1,20 +1,22 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "../lib/store";
 import NumberInput from "./NumberInput";
 
 const inputClass = "studio-input h-9 px-3 text-sm";
 const selectClass = "studio-select h-9 px-3 text-sm";
 const buttonClass = "studio-btn px-3 py-1.5 text-sm";
-const compactInputClass = "studio-input h-8 min-w-[180px] flex-1 px-3 text-sm font-semibold";
+const compactInputClass = "studio-input h-8 min-w-[140px] flex-1 px-3 text-sm font-semibold";
 const compactButtonClass = "studio-btn h-8 px-2.5 text-xs";
 const primaryButtonClass = `${buttonClass} studio-btn-primary`;
+const importMenuItemClass = "studio-btn block h-9 w-full px-3 text-left text-sm";
 const dangerButtonClass = `${buttonClass} studio-btn-danger`;
 const groupClass = "studio-subtle space-y-2 rounded-2xl p-3";
 const groupTitleClass = "text-[11px] uppercase tracking-[0.16em] text-[var(--text-secondary)]";
 
-type ToolCategory = "canvas" | "layout" | "style" | "text" | "export";
+type ToolCategory = "canvas" | "layout" | "style" | "text";
 
-const categories: ToolCategory[] = ["canvas", "layout", "style", "text", "export"];
+const categories: ToolCategory[] = ["canvas", "layout", "style", "text"];
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const mod = isMac ? "Cmd" : "Ctrl";
@@ -23,22 +25,29 @@ const categoryHintMap: Record<ToolCategory, string> = {
   canvas: "Page size and preset (A4, A3, custom)",
   layout: "Add, split, and draw panels",
   style: "Change corner radius and border width of all panels",
-  text: "Add text boxes and speech bubbles",
-  export: "Quick PNG and PDF export"
+  text: "Add text boxes and speech bubbles"
 };
 
 const categoryTitleMap: Record<ToolCategory, string> = {
   canvas: "Canvas",
   layout: "Panel Layout",
   style: "Bulk Styles",
-  text: "Text",
-  export: "Export"
+  text: "Text"
+};
+
+type ExportFormat = "png" | "pdf" | "html";
+type ExportScope = "current" | "all";
+
+const exportFormatLabels: Record<ExportFormat, string> = {
+  png: "PNG",
+  pdf: "PDF",
+  html: "HTML"
 };
 
 type ToolbarProps = {
   onExportPng: (scope: "current" | "all") => Promise<void>;
   onExportHtml: (scope: "current" | "all") => Promise<void>;
-  onExportPdf: () => Promise<void>;
+  onExportPdf: (scope: ExportScope) => Promise<void>;
   onShowShortcuts: () => void;
 };
 
@@ -71,6 +80,9 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   const exportProjectJson = useEditorStore((state) => state.exportProjectJson);
   const importProjectJson = useEditorStore((state) => state.importProjectJson);
   const loadProject = useEditorStore((state) => state.loadProject);
+  const importLocalImagesToPanel = useEditorStore((state) => state.importLocalImagesToPanel);
+  const importImagesToPage = useEditorStore((state) => state.importImagesToPage);
+  const addPlaceholderImage = useEditorStore((state) => state.addPlaceholderImage);
   const deleteSelection = useEditorStore((state) => state.deleteSelection);
 
   const [canvasWidth, setCanvasWidth] = useState(activePage.canvas.width);
@@ -83,9 +95,17 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   const [allRadius, setAllRadius] = useState(0);
   const [allBorderWidth, setAllBorderWidth] = useState(4);
   const [activeCategory, setActiveCategory] = useState<ToolCategory | null>(null);
-  const [saveAsStep, setSaveAsStep] = useState<"format" | "scope" | null>(null);
-  const [saveAsFormat, setSaveAsFormat] = useState<"png" | "html" | null>(null);
-  const [saveAsBusy, setSaveAsBusy] = useState(false);
+  const [exportStep, setExportStep] = useState<"format" | "scope" | null>(null);
+  const [exportFormat, setExportFormat] = useState<ExportFormat | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportMenuPosition, setExportMenuPosition] = useState({ left: 0, top: 0 });
+  const exportButtonRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuRef = useRef<HTMLElement | null>(null);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const [importMenuPosition, setImportMenuPosition] = useState({ left: 0, top: 0 });
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
+  const importMenuListRef = useRef<HTMLDivElement | null>(null);
+  const imageFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setCanvasWidth(activePage.canvas.width);
@@ -118,19 +138,70 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   }, [activeCategory]);
 
   useEffect(() => {
-    if (!saveAsStep) {
+    if (!exportStep) {
       return;
     }
 
+    // Close the Export menu when clicking elsewhere or pressing Esc (not while an export is running).
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!exportBusy && !exportButtonRef.current?.contains(target) && !exportMenuRef.current?.contains(target)) {
+        setExportStep(null);
+      }
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saveAsBusy) {
-        setSaveAsStep(null);
+      if (event.key === "Escape" && !exportBusy) {
+        setExportStep(null);
       }
     };
 
+    window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [saveAsBusy, saveAsStep]);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [exportBusy, exportStep]);
+
+  // Close the Import menu when clicking elsewhere or pressing Esc.
+  useEffect(() => {
+    if (!importMenuOpen) {
+      return;
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!importMenuRef.current?.contains(target) && !importMenuListRef.current?.contains(target)) {
+        setImportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setImportMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [importMenuOpen]);
+
+  const selectedPanelId = selection?.kind === "panel" ? selection.id : undefined;
+
+  const runImport = (action: () => void) => {
+    setImportMenuOpen(false);
+    action();
+  };
+
+  const runExport = (format: ExportFormat, scope: ExportScope) => {
+    setExportBusy(true);
+    const task = format === "png" ? onExportPng(scope) : format === "pdf" ? onExportPdf(scope) : onExportHtml(scope);
+    void task.finally(() => {
+      setExportBusy(false);
+      setExportStep(null);
+    });
+  };
 
   const applyCanvasSize = (event: FormEvent) => {
     event.preventDefault();
@@ -143,8 +214,9 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
 
   return (
     <header className="studio-surface relative z-20 p-2.5">
-      <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-0.5">
-        <span className="studio-chip px-3 py-1 text-[11px] uppercase tracking-[0.14em]">OpenKoma Studio</span>
+      {/* On small screens the less important labels hide, and the buttons wrap onto a second row instead of scrolling. */}
+      <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
+        <span className="studio-chip hidden px-3 py-1 text-[11px] uppercase tracking-[0.14em] 2xl:inline-flex">OpenKoma Studio</span>
         <input
           className={compactInputClass}
           value={project.name}
@@ -171,37 +243,95 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
             <span className="ml-1.5 inline-block h-2 w-2 rounded-full bg-amber-400 align-middle" aria-label="Unsaved changes" />
           ) : null}
         </button>
-        <button
-          className={compactButtonClass}
-          disabled={busy.savingProject || saveAsBusy}
-          onClick={() => {
-            setSaveAsFormat(null);
-            setSaveAsStep("format");
-          }}
-          title="Export as PNG or HTML, or download the project as a JSON file"
-        >
-          Save As
-        </button>
-        <button
-          className={compactButtonClass}
-          disabled={busy.loadingProject}
-          onClick={() => {
-            void loadProject();
-          }}
-          title="Open a project folder (project.json + images)"
-        >
-          {busy.loadingProject ? "Loading..." : "Load Project"}
-        </button>
-        <button
-          className={compactButtonClass}
-          disabled={busy.loadingProject}
-          onClick={() => {
-            void importProjectJson();
-          }}
-          title="Open a single .openkoma.json project file"
-        >
-          Import JSON
-        </button>
+        <div className="relative" ref={importMenuRef}>
+          <button
+            className={`${compactButtonClass} ${importMenuOpen ? "studio-btn-primary" : ""}`}
+            disabled={busy.loadingProject}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setImportMenuPosition({ left: rect.left, top: rect.bottom + 6 });
+              setImportMenuOpen((open) => !open);
+            }}
+            aria-haspopup="menu"
+            aria-expanded={importMenuOpen}
+            title="Open a project, add an image, or create a missing asset"
+          >
+            {busy.loadingProject ? "Loading..." : "Import ▾"}
+          </button>
+          <input
+            ref={imageFileInputRef}
+            className="hidden"
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={(event) => {
+              const files = Array.from(event.target.files ?? []);
+              event.target.value = "";
+              if (files.length === 0) {
+                return;
+              }
+              // Into the selected panel, or onto the page when no panel is selected.
+              if (selectedPanelId) {
+                void importLocalImagesToPanel(selectedPanelId, files);
+              } else {
+                void importImagesToPage(files);
+              }
+            }}
+          />
+          {importMenuOpen
+            ? createPortal(
+            <div
+              ref={importMenuListRef}
+              role="menu"
+              className="studio-surface fixed z-50 flex w-64 flex-col gap-1 p-1.5 shadow-2xl"
+              style={{ left: importMenuPosition.left, top: importMenuPosition.top }}
+            >
+              <button role="menuitem" className={importMenuItemClass} onClick={() => runImport(() => void importProjectJson())}>
+                Import project (JSON)...
+              </button>
+              <button role="menuitem" className={importMenuItemClass} onClick={() => runImport(() => void loadProject())}>
+                Open folder...
+              </button>
+              <button
+                role="menuitem"
+                className={importMenuItemClass}
+                onClick={() => runImport(() => imageFileInputRef.current?.click())}
+                title={selectedPanelId ? "Add images to the selected panel" : "Add images to the page (select a panel first to put them inside it)"}
+              >
+                Import image...
+              </button>
+              <button
+                role="menuitem"
+                className={importMenuItemClass}
+                onClick={() =>
+                  runImport(() => addPlaceholderImage(selectedPanelId, ""))
+                }
+                title="Add a missing asset that you replace with the real image later"
+              >
+                Create asset
+              </button>
+            </div>,
+                document.body
+              )
+            : null}
+        </div>
+        <div ref={exportButtonRef}>
+          <button
+            className={`${compactButtonClass} ${exportStep ? "studio-btn-primary" : ""}`}
+            disabled={busy.savingProject || exportBusy}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setExportMenuPosition({ left: rect.left, top: rect.bottom + 6 });
+              setExportFormat(null);
+              setExportStep((step) => (step ? null : "format"));
+            }}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(exportStep)}
+            title="Export pages as PNG, PDF, or HTML, or download the project as a JSON file"
+          >
+            {exportBusy ? "Exporting..." : "Export ▾"}
+          </button>
+        </div>
         <div className="ml-auto flex items-center gap-1.5">
           {categories.map((category) => (
             <button
@@ -217,7 +347,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
             ?
           </button>
           <div className="studio-subtle flex h-8 items-center gap-2 rounded-full px-2">
-            <span className={`text-[11px] ${themeMode === "light" ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}>
+            <span className={`hidden text-[11px] xl:inline ${themeMode === "light" ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}>
               Light
             </span>
             <button
@@ -231,119 +361,96 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
             >
               <span className="studio-switch-thumb" />
             </button>
-            <span className={`text-[11px] ${themeMode === "dark" ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}>
+            <span className={`hidden text-[11px] xl:inline ${themeMode === "dark" ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}>
               Dark
             </span>
           </div>
         </div>
       </div>
 
-      {saveAsStep ? (
-        <>
-          <button
-            className="fixed inset-0 z-40 bg-[rgba(2,8,14,0.48)] backdrop-blur-[1px]"
-            type="button"
-            aria-label="Close Save As options"
-            onClick={() => setSaveAsStep(null)}
-          />
+      {exportStep
+        ? createPortal(
           <section
-            className="studio-surface fixed left-1/2 top-1/2 z-50 w-[min(360px,92vw)] -translate-x-1/2 -translate-y-1/2 space-y-4 rounded-2xl p-4 shadow-2xl"
+            ref={exportMenuRef}
+            className="studio-surface fixed z-50 w-72 space-y-3 p-3 shadow-2xl"
+            style={{ left: exportMenuPosition.left, top: exportMenuPosition.top }}
             role="dialog"
-            aria-modal="true"
-            aria-labelledby="save-as-title"
+            aria-labelledby="export-title"
           >
             <div className="flex items-center justify-between">
-              <h2 id="save-as-title" className="text-sm font-semibold text-[var(--text-primary)]">
-                {saveAsStep === "format" ? "Save As" : `Export ${saveAsFormat?.toUpperCase()}`}
+              <h2 id="export-title" className="text-sm font-semibold text-[var(--text-primary)]">
+                {exportStep === "format" || !exportFormat ? "Export" : `Export ${exportFormatLabels[exportFormat]}`}
               </h2>
-              <button className={compactButtonClass} type="button" onClick={() => setSaveAsStep(null)}>
+              <button className={compactButtonClass} type="button" disabled={exportBusy} onClick={() => setExportStep(null)}>
                 Close
               </button>
             </div>
-            {saveAsStep === "format" ? (
-              <div className="grid grid-cols-3 gap-2">
+            {exportStep === "format" ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-2">
+                  {(Object.keys(exportFormatLabels) as ExportFormat[]).map((format) => (
+                    <button
+                      key={format}
+                      className={primaryButtonClass}
+                      type="button"
+                      disabled={exportBusy}
+                      onClick={() => {
+                        setExportFormat(format);
+                        setExportStep("scope");
+                      }}
+                    >
+                      {exportFormatLabels[format]}
+                    </button>
+                  ))}
+                </div>
                 <button
-                  className={primaryButtonClass}
+                  className={`${buttonClass} w-full`}
                   type="button"
-                  disabled={saveAsBusy}
+                  disabled={exportBusy || busy.savingProject}
                   onClick={() => {
-                    setSaveAsFormat("png");
-                    setSaveAsStep("scope");
-                  }}
-                >
-                  PNG
-                </button>
-                <button
-                  className={primaryButtonClass}
-                  type="button"
-                  disabled={saveAsBusy}
-                  onClick={() => {
-                    setSaveAsFormat("html");
-                    setSaveAsStep("scope");
-                  }}
-                >
-                  HTML
-                </button>
-                <button
-                  className={primaryButtonClass}
-                  type="button"
-                  disabled={saveAsBusy || busy.savingProject}
-                  onClick={() => {
-                    setSaveAsBusy(true);
+                    setExportBusy(true);
                     void exportProjectJson().finally(() => {
-                      setSaveAsBusy(false);
-                      setSaveAsStep(null);
+                      setExportBusy(false);
+                      setExportStep(null);
                     });
                   }}
+                  title="Save a copy of the whole project (with images and undo history) as one .openkoma.json file. With a folder open it goes into Export/, otherwise it downloads"
                 >
-                  JSON
+                  Project file (JSON)
                 </button>
               </div>
             ) : (
               <div className="space-y-2">
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Choose which pages to include. All Pages downloads one PNG file per page.
+                  {exportFormat === "png"
+                    ? "Choose which pages to include. All Pages saves one PNG file per page."
+                    : "Choose which pages to include."}
                 </p>
                 <button
                   className={`${primaryButtonClass} w-full`}
                   type="button"
-                  disabled={saveAsBusy}
-                  onClick={() => {
-                    if (!saveAsFormat) return;
-                    setSaveAsBusy(true);
-                    const exportTask = saveAsFormat === "png" ? onExportPng("current") : onExportHtml("current");
-                    void exportTask.finally(() => {
-                      setSaveAsBusy(false);
-                      setSaveAsStep(null);
-                    });
-                  }}
+                  disabled={exportBusy}
+                  onClick={() => exportFormat && runExport(exportFormat, "current")}
                 >
                   Current Page
                 </button>
                 <button
                   className={`${buttonClass} w-full`}
                   type="button"
-                  disabled={saveAsBusy}
-                  onClick={() => {
-                    if (!saveAsFormat) return;
-                    setSaveAsBusy(true);
-                    const exportTask = saveAsFormat === "png" ? onExportPng("all") : onExportHtml("all");
-                    void exportTask.finally(() => {
-                      setSaveAsBusy(false);
-                      setSaveAsStep(null);
-                    });
-                  }}
+                  disabled={exportBusy}
+                  onClick={() => exportFormat && runExport(exportFormat, "all")}
                 >
                   All Pages
                 </button>
-                <button className="text-xs text-[var(--text-secondary)] underline" type="button" onClick={() => setSaveAsStep("format")}>
+                <button className="text-xs text-[var(--text-secondary)] underline" type="button" onClick={() => setExportStep("format")}>
                   Back to formats
                 </button>
               </div>
             )}
-          </section>
-        </>
-      ) : null}
+          </section>,
+            document.body
+          )
+        : null}
 
       {activeCategory ? (
         <>
@@ -527,19 +634,6 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
               </section>
             ) : null}
 
-            {activeCategory === "export" ? (
-              <section className={groupClass}>
-                <p className={groupTitleClass}>Export</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button className={primaryButtonClass} onClick={() => void onExportPng("current")}>
-                    Export PNG (Current Page)
-                  </button>
-                  <button className={primaryButtonClass} onClick={() => void onExportPdf()}>
-                    Export PDF (All Pages)
-                  </button>
-                </div>
-              </section>
-            ) : null}
           </aside>
         </>
       ) : null}

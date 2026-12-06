@@ -13,8 +13,8 @@ export const SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: "Delete / Backspace", action: "Delete selection" },
   { keys: "Arrow keys", action: "Move selection 1 px" },
   { keys: "Shift + Arrow keys", action: "Move selection 10 px" },
-  { keys: "Double-click an image layer", action: "Move that layer (drag or arrow keys)" },
-  { keys: "Esc", action: "Stop moving the image layer" },
+  { keys: "Click an image", action: "Select it: drag to move, handles to resize and rotate" },
+  { keys: "Esc", action: "From an image, go back to its panel" },
   { keys: `${mod} + Mouse wheel`, action: "Zoom the canvas" },
   { keys: "?", action: "Show this list" }
 ];

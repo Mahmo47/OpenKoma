@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
-import { Bubble, BubbleTail, BubbleType, CanvasConfig, CanvasPreset, Panel, Project, ProjectPage } from "../types";
+import { Bubble, BubbleTail, BubbleType, CanvasConfig, ImageItem, CanvasPreset, Panel, Project, ProjectPage } from "../types";
 import { DEFAULT_BUBBLE_TEXT_COLOR, normalizeHexColor } from "./colors";
 import { normalizePanelRotation, normalizePanelShape, RECT_PANEL_SHAPE } from "./panelGeometry";
 
@@ -55,9 +55,7 @@ export function createPanel(input: Pick<Panel, "x" | "y" | "width" | "height"> &
     borderRadius: input.borderRadius ?? DEFAULT_PANEL_STYLE.borderRadius,
     borderWidth: input.borderWidth ?? DEFAULT_PANEL_STYLE.borderWidth,
     gap: input.gap ?? DEFAULT_PANEL_STYLE.gap,
-    image: input.image,
-    imageLayers: input.imageLayers,
-    placeholder: typeof input.placeholder === "string" && input.placeholder.trim() ? input.placeholder : undefined,
+    images: input.images ?? [],
     parentId: input.parentId
   };
 }
@@ -128,6 +126,7 @@ type CreatePageInput = {
   name?: string;
   canvas?: CanvasConfig;
   panels?: Panel[];
+  images?: ImageItem[];
   bubbles?: Bubble[];
   withDefaultPanel?: boolean;
 };
@@ -147,6 +146,7 @@ export function createProjectPage(input: CreatePageInput = {}): ProjectPage {
     name: input.name ?? "Page 1",
     canvas,
     panels,
+    images: input.images ?? [],
     bubbles: input.bubbles ?? []
   };
 }

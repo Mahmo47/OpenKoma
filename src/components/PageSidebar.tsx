@@ -1,20 +1,21 @@
 import { useMemo } from "react";
-import { Group, Image as KonvaImage, Layer, Rect, Shape, Stage, Text } from "react-konva";
-import useImage from "use-image";
-import { Panel, PanelImageLayer as PanelImageLayerData, ProjectPage } from "../types";
+import { Group, Layer, Rect, Shape, Stage, Text } from "react-konva";
+import { Panel, ProjectPage } from "../types";
 import { shouldPreserveImageTransparency } from "../lib/imageFormat";
 import { getPanelRenderTransform } from "../lib/panelGeometry";
-import { drawPanelPath, getPanelImageLayerLayout, getPanelImageLayout } from "../lib/panelRender";
+import { drawPanelPath } from "../lib/panelRender";
 import { useEditorStore } from "../lib/store";
 import BubbleShape from "./BubbleShape";
-import { PanelPlaceholder, getPanelPlaceholderText, usePanelBaseImage } from "./PanelPlaceholder";
+import FolderPanel from "./FolderPanel";
+import ImageItemNode, { PanelImages } from "./ImageItemNode";
 
 const buttonClass =
   "studio-btn h-8 px-2.5 text-xs tracking-[0.01em] disabled:cursor-not-allowed disabled:opacity-40";
 const dangerButtonClass = `${buttonClass} studio-btn-danger`;
 
 function PreviewPanelFill({ panel }: { panel: Panel }) {
-  if (shouldPreserveImageTransparency(panel.image)) {
+  const bottom = panel.images[0];
+  if (bottom?.fill && shouldPreserveImageTransparency(bottom.image)) {
     return null;
   }
 
@@ -56,85 +57,6 @@ function toVerticalText(text: string) {
     .join("\n\n");
 }
 
-function PreviewPanelImage({ panel }: { panel: Panel }) {
-  const { image, missing } = usePanelBaseImage(panel);
-  const placeholderText = getPanelPlaceholderText(panel, missing);
-
-  if (placeholderText) {
-    return <PanelPlaceholder panel={panel} text={placeholderText} missing={missing} />;
-  }
-
-  if (!image || !panel.image) {
-    return null;
-  }
-
-  const imageLayout = getPanelImageLayout(panel, {
-    width: image.width,
-    height: image.height
-  });
-  if (!imageLayout) {
-    return null;
-  }
-
-  return (
-    <Group
-      clipFunc={(context) => {
-        context.beginPath();
-        drawPanelPath(context, panel, panel.gap);
-        context.closePath();
-      }}
-      listening={false}
-    >
-      <KonvaImage
-        image={image}
-        x={imageLayout.offsetX}
-        y={imageLayout.offsetY}
-        width={imageLayout.drawWidth}
-        height={imageLayout.drawHeight}
-        crop={imageLayout.cropRect}
-        listening={false}
-      />
-    </Group>
-  );
-}
-
-function PreviewPanelOverlayImage({ panel, layer }: { panel: Panel; layer: PanelImageLayerData }) {
-  const [image] = useImage(layer.image.original, "anonymous");
-
-  if (!image) {
-    return null;
-  }
-
-  const imageLayout = getPanelImageLayerLayout(panel, layer, {
-    width: image.width,
-    height: image.height
-  });
-  if (!imageLayout) {
-    return null;
-  }
-
-  return (
-    <Group
-      clipFunc={(context) => {
-        context.beginPath();
-        drawPanelPath(context, panel, panel.gap);
-        context.closePath();
-      }}
-      listening={false}
-    >
-      <KonvaImage
-        image={image}
-        x={imageLayout.x}
-        y={imageLayout.y}
-        width={imageLayout.width}
-        height={imageLayout.height}
-        crop={imageLayout.cropRect}
-        opacity={layer.opacity}
-        listening={false}
-      />
-    </Group>
-  );
-}
 
 
 function PageMiniPreview({ page }: { page: ProjectPage }) {
@@ -179,14 +101,15 @@ function PageMiniPreview({ page }: { page: ProjectPage }) {
                 listening={false}
               >
                 <PreviewPanelFill panel={panel} />
-                <PreviewPanelImage panel={panel} />
-                {panel.imageLayers?.map((layer) => (
-                  <PreviewPanelOverlayImage key={layer.id} panel={panel} layer={layer} />
-                ))}
+                <PanelImages panel={panel} />
                 <PreviewPanelBorder panel={panel} />
               </Group>
             );
           })}
+
+          {page.images.map((item) => (
+            <ImageItemNode key={item.id} item={item} listening={false} />
+          ))}
 
           {page.bubbles.map((bubble) => (
             <Group key={bubble.id} x={bubble.x} y={bubble.y} width={bubble.width} height={bubble.height} listening={false}>
@@ -219,20 +142,50 @@ export default function PageSidebar() {
   const addPage = useEditorStore((state) => state.addPage);
   const deletePage = useEditorStore((state) => state.deletePage);
   const movePage = useEditorStore((state) => state.movePage);
+  const sidebarMode = useEditorStore((state) => state.sidebarMode);
+  const setSidebarMode = useEditorStore((state) => state.setSidebarMode);
+  const showFolder = sidebarMode === "folder";
 
   return (
     <aside className="studio-surface flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="flex items-center justify-between border-b border-[var(--line-soft)] px-3.5 py-3">
-        <div>
-          <p className="text-[11px] uppercase tracking-[0.18em] text-[var(--text-secondary)]">Storyboard</p>
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">Pages</h3>
+      <div className="flex items-center justify-between gap-2 whitespace-nowrap border-b border-[var(--line-soft)] px-3 py-3">
+        {/* Switches the sidebar between the page list and the project folder, like the light/dark switch. */}
+        <div className="studio-subtle flex h-8 min-w-0 items-center gap-2 rounded-full px-2.5">
+          <button
+            type="button"
+            className={`text-xs font-semibold ${showFolder ? "text-[var(--text-secondary)]" : "text-[var(--text-primary)]"}`}
+            onClick={() => setSidebarMode("pages")}
+          >
+            Pages
+          </button>
+          <button
+            type="button"
+            className={`studio-switch ${showFolder ? "is-dark" : ""}`}
+            role="switch"
+            aria-label="Show the project folder"
+            aria-checked={showFolder}
+            onClick={() => setSidebarMode(showFolder ? "pages" : "folder")}
+            title={showFolder ? "Show the pages" : "Show the project folder"}
+          >
+            <span className="studio-switch-thumb" />
+          </button>
+          <button
+            type="button"
+            className={`text-xs font-semibold ${showFolder ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}
+            onClick={() => setSidebarMode("folder")}
+          >
+            Folder
+          </button>
         </div>
-        <button className={`${buttonClass} studio-btn-primary`} onClick={() => addPage()}>
-          + Add
-        </button>
+        {!showFolder ? (
+          <button className={`${buttonClass} studio-btn-primary shrink-0`} onClick={() => addPage()} title="Add a page" aria-label="Add a page">
+            +
+          </button>
+        ) : null}
       </div>
 
-      <div className="space-y-2.5 overflow-auto p-2.5">
+      {showFolder ? <FolderPanel /> : null}
+      <div className={showFolder ? "hidden" : "space-y-2.5 overflow-auto p-2.5"}>
         {project.pages.map((page, index) => {
           const isActive = project.activePageId === page.id;
           const canMoveUp = index > 0;
@@ -270,22 +223,26 @@ export default function PageSidebar() {
                 </div>
               </button>
 
-              <div className="mt-2 flex items-center justify-between gap-1">
+              <div className="mt-2 flex items-center gap-1 whitespace-nowrap [&>button]:min-w-0 [&>button]:flex-1 [&>button]:px-1">
                 <button
                   className={buttonClass}
                   disabled={!canMoveUp}
                   onClick={() => movePage(page.id, "up")}
                   type="button"
+                  title="Move this page up"
+                  aria-label="Move page up"
                 >
-                  Move Up
+                  ↑ Up
                 </button>
                 <button
                   className={buttonClass}
                   disabled={!canMoveDown}
                   onClick={() => movePage(page.id, "down")}
                   type="button"
+                  title="Move this page down"
+                  aria-label="Move page down"
                 >
-                  Move Down
+                  ↓ Down
                 </button>
                 <button
                   className={dangerButtonClass}

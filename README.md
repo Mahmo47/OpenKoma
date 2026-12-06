@@ -21,18 +21,25 @@ Everything runs in your browser. Nothing is uploaded anywhere.
 
 ### Images
 
-- Import local images by file picker or by dragging them onto a panel
-- Images fill the panel without stretching (`cover` fit)
-- **Non-destructive cropping:** the original image is always kept; crop frames follow the panel's real shape
-- Multiple image layers per panel, each with its own position, scale, opacity, and order
-- **Drag image layers on the canvas:** double-click a layer (or press Move in the Inspector), then drag it or use the arrow keys; Esc when done
+- Import images with **Import > Import image**, by file picker, or by dragging files onto the page
+- With a panel selected, images go into that panel (clipped to its shape); otherwise they go onto the page, above panels and below text
+- The first image in an empty panel fills it without stretching (`cover` fit); move or resize it and it becomes a free image
+- **Click an image to select it:** drag to move, drag the handles to resize, use the top handle to rotate. Transparent parts let the click through to what is below
+- Things only drag once they are selected, so a stray drag never moves the wrong item
+- The image Inspector has name, position, size, rotation, opacity, Flip X / Flip Y, Bring Forward / Send Back, Replace, Remove, Fill Panel, and Move Into / Out of Panel
+- **Non-destructive cropping** for images that fill a panel: the original image is always kept
+- Esc goes from a selected image back to its panel
 - Transparency is kept for PNG, WebP, GIF, SVG, and AVIF files
 
-### Placeholders
+### Missing assets
 
-- Give any panel a **placeholder label** (for example "Hero close-up, angry") to plan pages before the art exists
-- The label shows as a grey hatched box on the canvas, in page thumbnails, and in exports, until you add an image
-- If a project's image file is missing, the panel shows a **red placeholder** with the file name, and the Inspector offers Replace and Remove buttons
+- **Import > Create asset** adds a stand-in for art you don't have yet: a magenta and black checkerboard with a big arrow and its name (for example "Hero, angry")
+- The arrow shows which way the asset faces; it turns and flips with the asset, while the name always stays readable
+- Assets stretch freely and behave like any other image
+- Press **Replace** to swap in the real file. It fits inside the asset's box, centered, without distortion
+- **Exports show what is missing:** HTML exports draw every panel, image, and text box as its own layer, and hovering any image shows its name (missing assets in magenta); PDF exports show each image's name as a tooltip (Adobe Acrobat and Firefox; Chrome, Edge, and macOS Preview do not show PDF tooltips) and get a last page listing the missing assets by page
+- **Temporary images:** mark a stand-in picture (sketch or reference) as **Temporary** in the Image inspector. It gets an amber TEMP badge in the editor (never exported), its hover text in HTML and PDF exports reads "Temporary: name", and the PDF's last page lists it under "Temporary images (to replace)", after the missing assets. Replace... clears the mark
+- If a project's image file is missing, a red box with the file name shows where it was; Replace picks the file again
 
 ### Text
 
@@ -47,7 +54,15 @@ Everything runs in your browser. Nothing is uploaded anywhere.
 - Multiple pages with thumbnails; add, delete, and reorder
 - Save a project as a folder (`project.json`, `history.log`, and `images/`) or as a single `.openkoma.json` file
 - Save Project writes back to an imported JSON file when the browser allows it
-- Export PNG (current page or all pages), PDF (all pages in order), or standalone HTML
+- **Import** menu: project (JSON), folder, image, or a new missing asset
+- **Adjustable side panels:** drag the handle between a side panel and the canvas to resize it (double-click to reset), or click the small arrow on the handle to fold the panel into a thin strip. Sizes are remembered, and on small windows the side panels shrink by themselves so the canvas stays usable. The page stays fitted when the canvas size changes, unless you zoomed by hand
+- **Folder view:** the Pages/Folder switch at the top of the left sidebar shows the open folder: its project files (click one to open it), its images as previews (click one to add it to the selected panel or the page), and its `Export/` folder (click a file to open it in a new tab)
+- Opening a folder opens its `project.json`, or its only `.openkoma.json`; with several projects you pick one in the Folder view. Save Project overwrites the open project file; a new project is saved into the folder as `<name>.openkoma.json`
+- While a folder is open, all exports (PNG, PDF, HTML, project JSON) are saved into its `Export/` subfolder instead of downloaded
+- The last folder can be reopened with one click after a reload (the browser asks for permission again)
+- Opening another project asks first when the current one has unsaved changes
+- **Export** menu: PNG, PDF, or standalone HTML for the current page or all pages, or the project as a JSON file
+- Older projects are converted to the new image format when opened (their undo history starts fresh)
 - The editor's blue selection outline is hidden in exports
 
 ### Editing
@@ -72,10 +87,10 @@ Press `?` in the app to see this list. On macOS, use `Cmd` instead of `Ctrl`.
 | `Ctrl + S` | Save project |
 | `Ctrl + C` / `Ctrl + V` | Copy / paste the selected panel or text box |
 | `Ctrl + D` | Duplicate the selection |
-| `Delete` or `Backspace` | Delete the selection |
+| `Delete` or `Backspace` | Delete the selection (panel, image, or text box) |
 | Arrow keys | Move the selection 1 px (hold `Shift` for 10 px) |
-| Double-click an image layer | Move that layer by dragging or with the arrow keys |
-| `Esc` | Stop moving the image layer |
+| Click an image | Select it: drag to move, handles to resize and rotate |
+| `Esc` | Go from a selected image back to its panel |
 | `Ctrl + mouse wheel` | Zoom the canvas |
 
 ## Screenshots
@@ -116,7 +131,7 @@ npm run build
 npm run preview
 ```
 
-Folder saving uses the File System Access API, which works in Chromium-based browsers (Chrome, Edge, Brave). In other browsers, projects are saved and loaded as single `.openkoma.json` files.
+Folder saving uses the File System Access API, which works in Chromium-based browsers (Chrome, Edge, Brave). In other browsers (Firefox), a folder can be opened read-only: the Folder view works, but Save Project and exports download files instead of writing into the folder.
 
 ### Troubleshooting
 
@@ -135,7 +150,7 @@ src/
     CanvasEditor.tsx         Konva canvas, zoom, and export
     InspectorPanel.tsx       Properties for the selected panel or text box
     PageSidebar.tsx          Page list and thumbnails
-    PanelPlaceholder.tsx     Placeholder and missing-image drawing
+    ImageItemNode.tsx        Drawing images, missing files, and missing assets
     ShortcutsDialog.tsx      Keyboard shortcut list
     Toolbar.tsx              Top bar and tool drawers
   lib/
@@ -144,6 +159,8 @@ src/
     cropGeometry.ts          Crop frame math
     imageImport.ts           Loading local image files
     project.ts               Default pages, panels, and text boxes
+    placeholderImage.ts      The stored picture of a missing asset
+    assetExport.ts           Missing-asset hover areas, PDF tooltips, and the list page
 ```
 
 ## Roadmap
@@ -157,7 +174,8 @@ src/
 - **Skewed panels:** real parallelograms and trapezoids, corner and edge handles, crop frames that follow the shape
 - **Text system:** rectangular, rounded, and circular text boxes with horizontal and vertical text
 - **Local-first:** removed external AI services and the built-in server
-- **Editing polish:** copy/paste, arrow-key nudging, zoom to fit, shortcuts list, unsaved-changes warning, panel placeholders, draggable image layers, speech bubble tails
+- **Editing polish:** copy/paste, arrow-key nudging, zoom to fit, shortcuts list, unsaved-changes warning, speech bubble tails
+- **One image model:** images in panels or on the page, click to select with resize and rotate handles, flips, and missing assets that show up in exports
 
 ### Ideas
 
@@ -174,3 +192,11 @@ src/
 ## License
 
 Apache License 2.0. See [LICENSE](./LICENSE).
+
+## Untested features
+
+New features that still need a test by hand. A feature leaves this list once it has been tried and works.
+
+- **Adjustable side panels:** drag the line between a side panel and the canvas to resize it, double-click it to reset, and click its small arrow to fold the panel into a strip. Check that the sizes and folded panels are remembered after a reload (this part could not be tested yet), and that on a small window the side panels shrink by themselves
+- **Smaller-screen layout:** the toolbar wraps onto a second row instead of scrolling sideways, the canvas tip shortens with "…", and the page buttons read "↑ Up / ↓ Down / Delete"
+- **Temporary images:** mark an image as Temporary in the Image inspector and check the TEMP badge, the amber hover text in HTML and PDF exports, the "Temporary images (to replace)" list on the PDF's last page, and that Replace... removes the mark

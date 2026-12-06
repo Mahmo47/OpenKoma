@@ -78,11 +78,15 @@ export default function BubbleShape({ bubble }: { bubble: Bubble }) {
         const hasTail = Boolean(bubble.tail);
 
         if (!isTransparent(bubble.background)) {
+          // Body and tail are filled one after the other: filled as one path, the overlap could cancel out
+          // (when the tail's corners run the other way round) and leave a see-through hole.
+          context.fillStyle = bubble.background;
           context.beginPath();
           addBodyPath(context, bubble);
+          context.fill();
+          context.beginPath();
           addTailPath(context, bubble);
-          context.fillStyle = bubble.background;
-          context.fill("nonzero");
+          context.fill();
         }
 
         if (bubble.borderWidth <= 0) {
@@ -114,8 +118,11 @@ export default function BubbleShape({ bubble }: { bubble: Bubble }) {
         }
       }}
       hitFunc={(context, shape) => {
+        // Two separate fills, like the drawing above, so the overlap never cancels out.
         context.beginPath();
         addBodyPath(context as unknown as PathContext, bubble);
+        context.fillStrokeShape(shape);
+        context.beginPath();
         addTailPath(context as unknown as PathContext, bubble);
         context.fillStrokeShape(shape);
       }}

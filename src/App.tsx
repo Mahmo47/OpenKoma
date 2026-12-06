@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import CanvasEditor, { CanvasEditorHandle } from "./components/CanvasEditor";
 import InspectorPanel from "./components/InspectorPanel";
 import PageSidebar from "./components/PageSidebar";
+import ResizableColumns from "./components/ResizableColumns";
 import ShortcutsDialog from "./components/ShortcutsDialog";
 import Toolbar from "./components/Toolbar";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "./lib/store";
@@ -56,11 +57,11 @@ export default function App() {
     await canvasEditorRef.current.exportHtml(scope);
   }, []);
 
-  const exportPdf = useCallback(async () => {
+  const exportPdf = useCallback(async (scope: "current" | "all") => {
     if (!canvasEditorRef.current) {
       return;
     }
-    await canvasEditorRef.current.exportPdf();
+    await canvasEditorRef.current.exportPdf(scope);
   }, []);
 
   useEffect(() => {
@@ -132,9 +133,17 @@ export default function App() {
         return;
       }
 
-      if (event.key === "Escape" && useEditorStore.getState().activeLayerId) {
-        useEditorStore.getState().setActiveLayer(undefined);
-        return;
+      if (event.key === "Escape") {
+        // Esc on an image goes back to its panel (or clears the selection for images on the page).
+        const { selection, selectPanel, clearSelection } = useEditorStore.getState();
+        if (selection?.kind === "image") {
+          if (selection.panelId) {
+            selectPanel(selection.panelId);
+          } else {
+            clearSelection();
+          }
+          return;
+        }
       }
 
       if (event.key === "?") {
@@ -198,24 +207,18 @@ export default function App() {
       <main className="mx-auto flex h-[calc(100vh-28px)] max-w-[1920px] min-w-0 flex-col gap-3 text-[var(--text-primary)]">
         <Toolbar onExportPng={exportPng} onExportHtml={exportHtml} onExportPdf={exportPdf} onShowShortcuts={openShortcuts} />
 
-        <section className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[274px_minmax(740px,1fr)_400px]">
-          <div className="min-h-0">
-            <PageSidebar />
-          </div>
-
-          <div className="min-h-0">
-            <CanvasEditor ref={canvasEditorRef} />
-          </div>
-
-          <div className="min-h-0">
-            <InspectorPanel />
-          </div>
-        </section>
+        <ResizableColumns
+          left={<PageSidebar />}
+          leftLabel="Pages"
+          center={<CanvasEditor ref={canvasEditorRef} />}
+          right={<InspectorPanel />}
+          rightLabel="Inspector"
+        />
 
         <footer className="studio-surface grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-4 py-2.5 text-xs text-[var(--text-secondary)]">
           <div className="flex min-w-0 flex-wrap items-center gap-2 justify-self-start">
-            <span className="studio-chip px-2.5 py-1">Page {activePageNumber} / {project.pages.length}</span>
-            <span className="studio-chip px-2.5 py-1">
+            <span className="studio-chip whitespace-nowrap px-2.5 py-1">Page {activePageNumber} / {project.pages.length}</span>
+            <span className="studio-chip hidden whitespace-nowrap px-2.5 py-1 lg:inline-flex">
               Canvas {activePage.canvas.width} x {activePage.canvas.height}
             </span>
           </div>
@@ -253,8 +256,8 @@ export default function App() {
           </div>
 
           <div className="flex min-w-0 flex-wrap items-center gap-2 justify-self-end">
-            <span className="studio-chip px-2.5 py-1">Panels {activePage.panels.length}</span>
-            <span className="studio-chip px-2.5 py-1">Text {activePage.bubbles.length}</span>
+            <span className="studio-chip whitespace-nowrap px-2.5 py-1">Panels {activePage.panels.length}</span>
+            <span className="studio-chip whitespace-nowrap px-2.5 py-1">Text {activePage.bubbles.length}</span>
           </div>
         </footer>
       </main>
