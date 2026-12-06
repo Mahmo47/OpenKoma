@@ -185,7 +185,7 @@ type NormalizedLoadedState = {
 };
 
 type PersistedProjectDocumentV2 = {
-  format: "panelcraft-project";
+  format: "openkoma-project";
   version: number;
   savedAt: string;
   layout: Project;
@@ -197,14 +197,14 @@ type PersistedProjectDocumentV2 = {
 };
 
 type PersistedProjectLayoutDocument = {
-  format: "panelcraft-project";
+  format: "openkoma-project";
   version: number;
   savedAt: string;
   layout: Project;
 };
 
 type PersistedHistoryLogDocument = {
-  format: "panelcraft-history-log";
+  format: "openkoma-history-log";
   version: number;
   savedAt: string;
   history: {
@@ -216,20 +216,15 @@ type PersistedHistoryLogDocument = {
 
 const HISTORY_LIMIT = 80;
 const NOTICE_HISTORY_LIMIT = 300;
-const PROJECT_FILE_FORMAT = "panelcraft-project";
-/** Format name used before the app was renamed from OpenKoma; still accepted when loading. */
-const LEGACY_PROJECT_FILE_FORMAT = "openkoma-project";
+const PROJECT_FILE_FORMAT = "openkoma-project";
 const PROJECT_FILE_VERSION = 6;
-const HISTORY_LOG_FORMAT = "panelcraft-history-log";
+const HISTORY_LOG_FORMAT = "openkoma-history-log";
 const HISTORY_LOG_VERSION = 1;
 const PROJECT_JSON_FILENAME = "project.json";
 const HISTORY_LOG_FILENAME = "history.log";
-const PROJECT_JSON_EXPORT_SUFFIX = ".panelcraft.json";
-const THEME_STORAGE_KEY = "panelcraft-theme-mode";
-const RECENT_TEXT_COLORS_STORAGE_KEY = "panelcraft-recent-text-colors";
-// Keys from before the rename, read once so settings carry over.
-const LEGACY_THEME_STORAGE_KEY = "openkoma-theme-mode";
-const LEGACY_RECENT_TEXT_COLORS_STORAGE_KEY = "openkoma-recent-text-colors";
+const PROJECT_JSON_EXPORT_SUFFIX = ".openkoma.json";
+const THEME_STORAGE_KEY = "openkoma-theme-mode";
+const RECENT_TEXT_COLORS_STORAGE_KEY = "openkoma-recent-text-colors";
 
 type ProjectDirectoryPickerWindow = Window & {
   showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle>;
@@ -288,9 +283,7 @@ function getInitialThemeMode(): ThemeMode {
   }
 
   try {
-    const stored = normalizeThemeMode(
-      window.localStorage.getItem(THEME_STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY)
-    );
+    const stored = normalizeThemeMode(window.localStorage.getItem(THEME_STORAGE_KEY));
     if (stored) {
       return stored;
     }
@@ -323,9 +316,7 @@ function getInitialRecentTextColors(): string[] {
   }
 
   try {
-    const stored =
-      window.localStorage.getItem(RECENT_TEXT_COLORS_STORAGE_KEY) ??
-      window.localStorage.getItem(LEGACY_RECENT_TEXT_COLORS_STORAGE_KEY);
+    const stored = window.localStorage.getItem(RECENT_TEXT_COLORS_STORAGE_KEY);
     if (!stored) {
       return [DEFAULT_BUBBLE_TEXT_COLOR];
     }
@@ -380,7 +371,7 @@ async function pickProjectDirectory(): Promise<FileSystemDirectoryHandle | null>
 
 function sanitizeDownloadFilename(value: string): string {
   const sanitized = sanitizeFilenameSegment(value);
-  return sanitized || "panelcraft-project";
+  return sanitized || "openkoma-project";
 }
 
 function createProjectDownloadFilename(projectName: string): string {
@@ -418,7 +409,7 @@ async function pickProjectJsonFile(): Promise<{ file: File; handle?: FileSystemF
     try {
       const [handle] = await picker.call(window, {
         multiple: false,
-        types: [{ description: "PanelCraft project", accept: { "application/json": [".json"] } }]
+        types: [{ description: "OpenKoma project", accept: { "application/json": [".json"] } }]
       });
       return handle ? { file: await handle.getFile(), handle } : null;
     } catch (error) {
@@ -961,7 +952,6 @@ function normalizeLoadedState(raw: unknown): NormalizedLoadedState | null {
   const stored = raw as StoredProjectDocument;
   const hasV2Envelope =
     stored.format === PROJECT_FILE_FORMAT ||
-    stored.format === LEGACY_PROJECT_FILE_FORMAT ||
     "layout" in stored ||
     "history" in stored ||
     "memories" in stored ||

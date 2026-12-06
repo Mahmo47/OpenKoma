@@ -144,7 +144,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   return (
     <header className="studio-surface relative z-20 p-2.5">
       <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap pb-0.5">
-        <span className="studio-chip px-3 py-1 text-[11px] uppercase tracking-[0.14em]">PanelCraft</span>
+        <span className="studio-chip px-3 py-1 text-[11px] uppercase tracking-[0.14em]">OpenKoma Studio</span>
         <input
           className={compactInputClass}
           value={project.name}
@@ -198,7 +198,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
           onClick={() => {
             void importProjectJson();
           }}
-          title="Open a single project JSON file (.panelcraft.json, or .openkoma.json from older versions)"
+          title="Open a single .openkoma.json project file"
         >
           Import JSON
         </button>

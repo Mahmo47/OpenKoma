@@ -1,4 +1,4 @@
-# PanelCraft Notes
+# OpenKoma Notes
 
 Working notes for people (and AI assistants) changing this codebase. Newest entries first.
 The original product spec is in `.ai/design.md`; parts of it (AI image generation, a local backend) were dropped later.
@@ -21,23 +21,16 @@ The original product spec is in `.ai/design.md`; parts of it (AI image generatio
 ### Saving and loading
 
 - Folder projects (Chromium File System Access API): `project.json` (layout), `history.log` (undo history and messages), `images/*`.
-- Single-file projects: `.panelcraft.json` with images embedded as data URLs. Used when folder access is not available, and for Save As > JSON.
+- Single-file projects: `.openkoma.json` with images embedded as data URLs. Used when folder access is not available, and for Save As > JSON.
 - At runtime, images are `blob:` or `data:` URLs. An image ref that is still a project path (like `images/a.png`) after loading means the file was missing; `isUnresolvedImageRef()` detects this and the panel draws a red placeholder.
 - Project file format version: 6.
 
 ### Browser storage (not saved in projects)
 
-- `panelcraft-theme-mode`: light or dark theme.
-- `panelcraft-recent-text-colors`: up to 5 recent text colors.
-- The old `openkoma-*` keys are still read as a fallback.
+- `openkoma-theme-mode`: light or dark theme.
+- `openkoma-recent-text-colors`: up to 5 recent text colors.
 
 ## Log
-
-### 2026-12-05 - Renamed from OpenKoma to PanelCraft
-
-- New saves use the format names `panelcraft-project` / `panelcraft-history-log` and the `.panelcraft.json` suffix.
-- Loading still accepts `openkoma-project` files and `.openkoma.json` files.
-- LICENSE keeps the original "OpenKoma Authors" copyright line.
 
 ### 2026-12-05 - Speech bubble tails
 

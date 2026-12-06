@@ -52,7 +52,7 @@ const ALL_TRANSFORMER_ANCHORS: string[] = [
 const BUBBLE_TRANSFORMER_ANCHORS: string[] = ["top-center", "middle-left", "middle-right", "bottom-center"];
 
 function formatFilename(projectName: string, ext: "png" | "pdf" | "html") {
-  const safe = projectName.trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "_") || "panelcraft";
+  const safe = projectName.trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "_") || "openkoma";
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   return `${safe}_${stamp}.${ext}`;
 }

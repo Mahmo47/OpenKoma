@@ -1,6 +1,6 @@
-# PanelCraft
+# OpenKoma
 
-PanelCraft (formerly OpenKoma) is a local manga panel editor for quickly assembling images into comic pages. It is especially useful for AI-assisted comic workflows: if you already have character art, backgrounds, and dialogue, PanelCraft helps you lay them out into pages fast.
+OpenKoma is a local manga panel editor for quickly assembling images into comic pages. It is especially useful for AI-assisted comic workflows: if you already have character art, backgrounds, and dialogue, OpenKoma helps you lay them out into pages fast.
 
 Everything runs in your browser. Nothing is uploaded anywhere.
 
@@ -45,7 +45,7 @@ Everything runs in your browser. Nothing is uploaded anywhere.
 ### Pages, saving, and export
 
 - Multiple pages with thumbnails; add, delete, and reorder
-- Save a project as a folder (`project.json`, `history.log`, and `images/`) or as a single `.panelcraft.json` file (older `.openkoma.json` files still open)
+- Save a project as a folder (`project.json`, `history.log`, and `images/`) or as a single `.openkoma.json` file
 - Save Project writes back to an imported JSON file when the browser allows it
 - Export PNG (current page or all pages), PDF (all pages in order), or standalone HTML
 - The editor's blue selection outline is hidden in exports
@@ -116,7 +116,7 @@ npm run build
 npm run preview
 ```
 
-Folder saving uses the File System Access API, which works in Chromium-based browsers (Chrome, Edge, Brave). In other browsers, projects are saved and loaded as single `.panelcraft.json` files.
+Folder saving uses the File System Access API, which works in Chromium-based browsers (Chrome, Edge, Brave). In other browsers, projects are saved and loaded as single `.openkoma.json` files.
 
 ### Troubleshooting
 
