@@ -195,7 +195,12 @@ Apache License 2.0. See [LICENSE](./LICENSE).
 
 ## Wanted features
 
-Features to build next, worked through one by one (from the "OPENKOMA - Backlog" list). A feature moves to "Untested features" once it is built.
+Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" list). Each feature goes through these steps:
+
+1. **Wanted features:** the rough idea.
+2. **Refined features:** a clear spec, made with the `/refine-feature` skill.
+3. **Untested features:** built, waiting for a test by hand.
+4. **Roadmap > Done:** tested and working, and described under "Features".
 
 1. **Claude MCP?** Open question from the backlog ("claude mcp?"); to be discussed before planning.
 2. **Webtoon style:** panels stacked below each other with no height limit; a page then becomes a chapter.
@@ -206,9 +211,13 @@ Features to build next, worked through one by one (from the "OPENKOMA - Backlog"
    - PDF behaviour: not decided yet, open for recommendations
    - Trigger points (start and end): for example, D1 to D5 are in a panel. D1 has no alternatives. D2 is the trigger: switching D2 also switches D3 and D4 along with it. D5 always stays the same
 
+## Refined features
+
+Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
+
 ## Untested features
 
-New features that still need a test by hand. A feature leaves this list once it has been tried and works.
+New features that still need a test by hand. A feature leaves this list once it has been tried and works; it then moves to "Roadmap > Done" and gets described under "Features".
 
 - **Adjustable side panels:** drag the line between a side panel and the canvas to resize it, double-click it to reset, and click its small arrow to fold the panel into a strip. Check that the sizes and folded panels are remembered after a reload (this part could not be tested yet), and that on a small window the side panels shrink by themselves
 - **Smaller-screen layout:** the toolbar wraps onto a second row instead of scrolling sideways, the canvas tip shortens with "…", and the page buttons read "↑ Up / ↓ Down / Delete"
