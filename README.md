@@ -193,6 +193,19 @@ src/
 
 Apache License 2.0. See [LICENSE](./LICENSE).
 
+## Wanted features
+
+Features to build next, worked through one by one (from the "OPENKOMA - Backlog" list). A feature moves to "Untested features" once it is built.
+
+1. **Claude MCP?** Open question from the backlog ("claude mcp?"); to be discussed before planning.
+2. **Webtoon style:** panels stacked below each other with no height limit; a page then becomes a chapter.
+   - HTML export only
+3. **Alternative dialogues:**
+   - How to use: a text box gets an input field in the properties where you can add alternative dialogues
+   - HTML behaviour: click a text box to switch between its alternative dialogues
+   - PDF behaviour: not decided yet, open for recommendations
+   - Trigger points (start and end): for example, D1 to D5 are in a panel. D1 has no alternatives. D2 is the trigger: switching D2 also switches D3 and D4 along with it. D5 always stays the same
+
 ## Untested features
 
 New features that still need a test by hand. A feature leaves this list once it has been tried and works.
