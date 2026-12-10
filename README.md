@@ -202,10 +202,9 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 3. **Untested features:** built, waiting for a test by hand.
 4. **Roadmap > Done:** tested and working, and described under "Features".
 
-1. **Claude MCP?** Open question from the backlog ("claude mcp?"); to be discussed before planning.
-2. **Webtoon style:** panels stacked below each other with no height limit; a page then becomes a chapter.
+1. **Webtoon style:** panels stacked below each other with no height limit; a page then becomes a chapter.
    - HTML export only
-3. **Alternative dialogues:**
+2. **Alternative dialogues:**
    - How to use: a text box gets an input field in the properties where you can add alternative dialogues
    - HTML behaviour: click a text box to switch between its alternative dialogues
    - PDF behaviour: not decided yet, open for recommendations
@@ -214,6 +213,24 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 ## Refined features
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
+
+### Claude MCP
+
+A link between Claude and the open OpenKoma app, so Claude can review storyboards and suggest better story, dialogue, and layout. Claude's changes come in as suggestions that you accept or reject.
+
+- **How to use:** Claude Code starts a small local program (the MCP server) on its own, using the repo's `.mcp.json`. The open OpenKoma tab connects to it by itself. Then you ask Claude in the terminal, for example "make the dialogue on page 3 funnier".
+- **What Claude can do:** list pages, read panels and text boxes, see a page as a picture, and suggest changes to everything: text, text boxes, panels, images, and missing-asset placeholders for art that is still needed. Claude cannot draw art.
+- **Suggestions:** a "Claude suggestions" list in a side panel, with Accept / Reject per item and Accept all. Each suggestion has a short reason and the page it belongs to. The changed item is highlighted on the canvas, and it is shown as a preview while the suggestion is selected. Accepting is one undo step.
+- **App closed:** Claude's tools answer "open OpenKoma in Chrome first". Claude does not read or change files on disk.
+- **Exports:** PNG, PDF, and HTML always ignore pending suggestions.
+- **Saving:** pending suggestions are saved in `project.json`, so you can review them another day. Old project files open with an empty list.
+- **Stages** (each one built and tested before the next):
+  1. Read: Claude lists pages, reads all text, and sees pages as pictures.
+  2. Text suggestions: rewrite text in existing text boxes, with the suggestions panel.
+  3. Layout suggestions: add, move, resize, or remove panels, text boxes, and images, and add missing-asset placeholders.
+- **Defaults picked:** the server code lives in `mcp/` in this repo. It only listens on this computer (localhost), and nothing goes online. If several OpenKoma tabs are open, the last one to connect is used. It works with both `npm run dev` and the built version.
+- **Not included:** Claude making images, Claude editing the game repo, changes without your approval.
+- **How to test:** open a project, then ask Claude to describe page 1 (stage 1). Ask for funnier dialogue and accept one suggestion and reject another (stage 2). Ask Claude to add a panel with a missing-asset placeholder (stage 3). Reload the browser and check that pending suggestions are still there, and that undo works after Accept.
 
 ## Untested features
 
