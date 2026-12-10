@@ -13,6 +13,7 @@ Feature steps in `README.md`: `## Wanted features` -> `## Refined features` -> `
 
 1. **Pick the feature.** Read `## Refined features` in `README.md`. Take the one the user named, otherwise the first one. Build one feature per run.
    - If the list is empty, say so and suggest running `/refine-feature` on the first wanted feature.
+   - If the spec has **Stages**, build only the next unbuilt stage. Mark it "(built)" in the spec and keep the feature in "Refined features" until its last stage is built. Each built stage gets its own line in "Untested features".
 2. **Read the code it touches.** Find the stores, components, inspector, export code, and project file format the spec affects.
 3. **Plan with the user. Do not code yet.**
    - Give a short plan: what changes in which files, in plain words.
