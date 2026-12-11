@@ -215,9 +215,7 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 3. **Untested features:** built, waiting for a test by hand.
 4. **Roadmap > Done:** tested and working, and described under "Features".
 
-1. **Webtoon style:** panels stacked below each other with no height limit; a page then becomes a chapter.
-   - HTML export only
-2. **Alternative dialogues:**
+1. **Alternative dialogues:**
    - How to use: a text box gets an input field in the properties where you can add alternative dialogues
    - HTML behaviour: click a text box to switch between its alternative dialogues
    - PDF behaviour: not decided yet, open for recommendations
@@ -226,6 +224,19 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 ## Refined features
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
+
+### Webtoon chapters with branches
+
+Any page can become a webtoon chapter: one long vertical strip of panels that grows by itself. Because the game is a point-and-click adventure, a chapter can split into branches (story paths) that run down side by side like a branch graph, and a branch can join another one again.
+
+- **How to use:** in the Canvas menu, switch a page to **Chapter**. A new chapter is 800 px wide (changeable in the Canvas menu). **Add panel** puts a full-width panel below the last panel of the selected branch. Select a panel and press **Branch here** in the inspector to start a new, named branch below it. A branch's last panel can **Join into** another branch at a chosen point, or the branch just ends. Branches can be renamed and deleted in the inspector (deleting removes its panels; Ctrl+Z brings them back).
+- **On the canvas:** branches are columns side by side, the main branch on the left. Each branch has its name at the top of its column and its own color, and lines show where it splits off and where it joins. The chapter's height always ends a bit below its lowest item. Chapters open zoomed to fit their width, and you scroll down. Text boxes and images belong to the branch whose column they sit in.
+- **Exports:** HTML shows each chapter in its own scrolling view, centered like a webtoon app, with a button bar at the top for every page and chapter. At a split, buttons with the branch names choose which path continues below, and a **Show all paths** switch shows the whole graph side by side. PNG and PDF show only the main branch, cut into page-sized slices, with a short note at each split: "Branch 'X' splits here. All branches are in the HTML export." Long chapters are drawn in parts, so browser size limits don't break the export.
+- **Saving:** a chapter page stores that it is a chapter and its list of branches (name, color, where it splits off, where it joins). Old projects open unchanged as normal pages.
+- **Claude link:** read_page lists a chapter's branches and which branch each panel is in. page_picture shows a long chapter in parts.
+- **Defaults picked:** 40 px gap between stacked panels, 80 px space between branch columns, 200 px free space at the bottom, the main branch is the leftmost one and is called "Main", PDF/PNG slices are as tall as an A4 page at the chapter's width (800 x 1131 for 800 px).
+- **Not included:** game logic for choices (conditions, items, saved state), links between different chapters, and alternative dialogues (its own wanted feature).
+- **How to test:** switch a page to Chapter and add 5 panels. Branch after panel 2, add panels to the branch, and join it back into Main. Check the column labels, colors, and lines, and that the height grows. Export HTML: use the page buttons, choose a branch at the split, and try Show all paths. Export PDF and PNG: only Main, in slices, with the split note. Save, reopen, and undo a branch delete.
 
 ## Untested features
 
