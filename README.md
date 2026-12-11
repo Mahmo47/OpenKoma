@@ -217,8 +217,32 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 4. **Roadmap > Done:** tested and working, and described under "Features".
 
 1. **More Claude link tools:** today Claude cannot load image files, change font size, switch a page to webtoon mode, or make paths. Add tools for these.
+2. **Subfolders:** assets will be stored in subfolders of the project folder, so the Folder tab should show and use them.
+3. **Collapsible folders:** fold folders open and shut in the Folder tab, for easier navigation.
+4. **Exports update the export folder:** exporting again updates the files already in the export folder instead of adding new ones.
 
 (Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
+
+## Wanted by agents
+
+Wishes from Claude agents that worked on storyboards in OpenKoma, sorted by how often each one slowed them down. They go through the same steps as "Wanted features". The agent's advice: if only one gets built, build number 1, since it makes most of the other workarounds unnecessary.
+
+1. **An official interface for agents:** agents had to read the state through React internals and a dynamic import of `store.ts`. The first try even made a second, empty store, because Vite versions modules with `?t=`. Wanted: a documented `window.openkoma` to read the state and run actions, or more MCP tools. The Claude link's suggestions cannot create pages, panels, or images.
+2. **Several changes as one undo step:** `withHistory` is not exported, so bigger rebuilds needed hand-made history entries with JSON patches. Restyling text boxes made one undo step per `updateBubble`. Wanted: `transaction("Label", () => …)`.
+3. **Text boxes tied to panels and figures:** text boxes have absolute page positions, so after inserting panels every box and tail had to be moved by hand. Wanted:
+   - a text box belongs to a panel and moves with it
+   - a tail can point at an image and follows the figure when it moves
+   - a tail can point at the panel edge, for a speaker outside the picture
+4. **Fit the text box to its text:** agents guessed the height from the number of characters, which is very rough for circles. Wanted: "Fit to text", with inner padding for circles.
+5. **Asset library with links instead of embedded data:** every image is stored as Base64 in the project, so the same background in three panels is in the file three times and the JSON gets big. With links to files in the folder, a new feature fits well with the Temporary flag: "replace this temporary asset everywhere with the final file".
+6. **Insert a panel and the rest moves along:** for stacked webtoon panels, inserting, deleting, or resizing a panel should move the panels below it, with their text boxes.
+7. **Style presets and more text box shapes:** agents built their own styles for narration, thoughts, whispers, shouts, and chronicle text. Wanted: saved presets, plus
+   - a cloud shape for thoughts, a jagged shape for shouts, a dashed border for whispers
+   - a font picker instead of a free text field
+8. **Smaller points:**
+   - "Fit" only fits the width. A "show whole page" is missing; agents rendered the stage through Konva as a picture to check their work.
+   - `movePage` has the direction swapped: "up" means index +1.
+   - A notes or source field per image, for example GitHub paths or story IDs like "ST-12". Agents wrote "(GitHub)" and "(neu)" into image names instead.
 
 ## Refined features
 
