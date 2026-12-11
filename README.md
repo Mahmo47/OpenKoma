@@ -161,6 +161,9 @@ src/
     project.ts               Default pages, panels, and text boxes
     placeholderImage.ts      The stored picture of a missing asset
     assetExport.ts           Missing-asset hover areas, PDF tooltips, and the list page
+    claudeLink.ts            Live link to the Claude MCP server (answers Claude's requests)
+mcp/
+  openkoma-mcp.mjs           Claude MCP server, started by Claude Code (see .mcp.json)
 ```
 
 ## Roadmap
@@ -225,7 +228,7 @@ A link between Claude and the open OpenKoma app, so Claude can review storyboard
 - **Exports:** PNG, PDF, and HTML always ignore pending suggestions.
 - **Saving:** pending suggestions are saved in `project.json`, so you can review them another day. Old project files open with an empty list.
 - **Stages** (each one built and tested before the next):
-  1. Read: Claude lists pages, reads all text, and sees pages as pictures.
+  1. Read: Claude lists pages, reads all text, and sees pages as pictures. (built)
   2. Text suggestions: rewrite text in existing text boxes, with the suggestions panel.
   3. Layout suggestions: add, move, resize, or remove panels, text boxes, and images, and add missing-asset placeholders.
 - **Defaults picked:** the server code lives in `mcp/` in this repo. It only listens on this computer (localhost), and nothing goes online. If several OpenKoma tabs are open, the last one to connect is used. It works with both `npm run dev` and the built version.
@@ -240,3 +243,4 @@ New features that still need a test by hand. A feature leaves this list once it 
 - **Smaller-screen layout:** the toolbar wraps onto a second row instead of scrolling sideways, the canvas tip shortens with "…", and the page buttons read "↑ Up / ↓ Down / Delete"
 - **Temporary images:** mark an image as Temporary in the Image inspector and check the TEMP badge, the amber hover text in HTML and PDF exports, the "Temporary images (to replace)" list on the PDF's last page, and that Replace... removes the mark
 - **Copy and paste images:** Ctrl+C / Ctrl+V and Ctrl+D on an image or missing asset (also from inside a panel, and onto another page). The copy keeps its name, size, turn, and Temporary mark, and lands on the page a little offset. The Move Into / Move Out of Panel button now sits at the top of the Image inspector
+- **Claude MCP, stage 1 (Claude reads pages):** restart Claude Code in the OpenKoma folder and allow the "openkoma" MCP server, then `npm run dev` and open the app. The "Claude" dot in the toolbar turns green (within about 15 seconds). Ask Claude to list the pages, read a page, and look at a page that is not open (the app flickers to it and back). Tested with a test script and a test browser: all three tools, the dot, and that other websites are refused. Not tested yet: inside a real Claude Code session, and with your own Chrome

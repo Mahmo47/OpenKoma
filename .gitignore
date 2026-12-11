@@ -6,3 +6,4 @@ project
 *.tsbuildinfo
 vite.config.js
 vite.config.d.ts
+.playwright-mcp

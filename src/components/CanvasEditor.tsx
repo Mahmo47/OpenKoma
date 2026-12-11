@@ -39,6 +39,7 @@ import {
   MissingAssetsByPage
 } from "../lib/assetExport";
 import { HtmlPage, measureImageHoverAreas, renderHtmlDocument, renderPagePieces } from "../lib/htmlExport";
+import { setPagePictureProvider } from "../lib/claudeLink";
 import { getActivePage, saveExportFile, useEditorStore } from "../lib/store";
 import BubbleShape from "./BubbleShape";
 import ImageItemNode, { PanelImages } from "./ImageItemNode";
@@ -620,6 +621,36 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
 
   const captureStageDataUrl = (exportWidth: number, exportHeight: number) =>
     withExportStage(exportWidth, exportHeight, (stage) => stage.toDataURL({ mimeType: "image/png", pixelRatio: 2 }));
+
+  // Page pictures for Claude (through the Claude MCP link): like a PNG export, but scaled so the longest side is at most `maxSide`.
+  const capturePagePictureRef = useRef<(pageId: string, maxSide: number) => Promise<string>>();
+  capturePagePictureRef.current = async (pageId, maxSide) => {
+    const page = useEditorStore.getState().project.pages.find((item) => item.id === pageId);
+    if (!page) {
+      throw new Error("That page no longer exists");
+    }
+    const originalPageId = useEditorStore.getState().project.activePageId;
+    try {
+      if (originalPageId !== page.id) {
+        setActivePage(page.id);
+        await waitForStageRefresh();
+      }
+      const pixelRatio = Math.min(2, maxSide / Math.max(page.canvas.width, page.canvas.height));
+      return await withExportStage(page.canvas.width, page.canvas.height, (stage) =>
+        stage.toDataURL({ mimeType: "image/png", pixelRatio })
+      );
+    } finally {
+      if (useEditorStore.getState().project.activePageId !== originalPageId) {
+        setActivePage(originalPageId);
+        await waitForStageRefresh();
+      }
+    }
+  };
+
+  useEffect(() => {
+    setPagePictureProvider((pageId, maxSide) => capturePagePictureRef.current!(pageId, maxSide));
+    return () => setPagePictureProvider(null);
+  }, []);
 
   useImperativeHandle(
     ref,

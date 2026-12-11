@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useClaudeLinkStore } from "../lib/claudeLink";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "../lib/store";
 import NumberInput from "./NumberInput";
 
@@ -53,6 +54,7 @@ type ToolbarProps = {
 
 export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShowShortcuts }: ToolbarProps) {
   const project = useEditorStore((state) => state.project);
+  const claudeLinkStatus = useClaudeLinkStore((state) => state.status);
   const activePage = useEditorStore((state) => getActivePage(state.project));
   const selection = useEditorStore((state) => state.selection);
   const manualPanelMode = useEditorStore((state) => state.manualPanelMode);
@@ -217,6 +219,20 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
       {/* On small screens the less important labels hide, and the buttons wrap onto a second row instead of scrolling. */}
       <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
         <span className="studio-chip hidden px-3 py-1 text-[11px] uppercase tracking-[0.14em] 2xl:inline-flex">OpenKoma Studio</span>
+        <span
+          className="studio-chip inline-flex items-center gap-1.5 px-2 py-1 text-[11px]"
+          title={
+            claudeLinkStatus === "connected"
+              ? "Claude is connected: Claude Code can read your pages"
+              : "Claude is not connected. Start Claude Code in the OpenKoma folder and allow the \"openkoma\" MCP server"
+          }
+        >
+          <span
+            className={`inline-block h-2 w-2 rounded-full ${claudeLinkStatus === "connected" ? "bg-emerald-400" : "bg-slate-400"}`}
+            aria-hidden="true"
+          />
+          Claude
+        </span>
         <input
           className={compactInputClass}
           value={project.name}

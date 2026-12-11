@@ -5,6 +5,7 @@ import PageSidebar from "./components/PageSidebar";
 import ResizableColumns from "./components/ResizableColumns";
 import ShortcutsDialog from "./components/ShortcutsDialog";
 import Toolbar from "./components/Toolbar";
+import { startClaudeLink } from "./lib/claudeLink";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "./lib/store";
 
 export default function App() {
@@ -29,6 +30,11 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+
+  // Connect to the Claude MCP server when Claude Code runs it (retries quietly until then).
+  useEffect(() => {
+    startClaudeLink();
+  }, []);
 
   // Ask before closing or reloading the tab when there are unsaved changes.
   useEffect(() => {

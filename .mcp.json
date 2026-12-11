@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "openkoma": {
+      "command": "node",
+      "args": ["mcp/openkoma-mcp.mjs"]
+    }
+  }
+}
