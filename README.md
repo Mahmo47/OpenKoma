@@ -76,6 +76,13 @@ Everything runs in your browser. Nothing is uploaded anywhere.
 - Light and dark themes
 - Message history in the status bar
 
+### Claude link
+
+- **Claude can read your storyboard:** when Claude Code runs in the OpenKoma folder, it starts the "openkoma" MCP server, and the open app connects to it by itself (this computer only, nothing goes online)
+- Claude can list the pages, read a page (panels, text boxes with their dialogue, images, missing assets, temporary images), and see any page as a picture. For a page that is not open, the app switches to it for a moment and back
+- The "Claude" dot in the toolbar is green while Claude is connected
+- Only pages served from this computer can connect, not other websites
+
 ## Keyboard shortcuts
 
 Press `?` in the app to see this list. On macOS, use `Cmd` instead of `Ctrl`.
@@ -179,6 +186,7 @@ mcp/
 - **Local-first:** removed external AI services and the built-in server
 - **Editing polish:** copy/paste, arrow-key nudging, zoom to fit, shortcuts list, unsaved-changes warning, speech bubble tails
 - **One image model:** images in panels or on the page, click to select with resize and rotate handles, flips, and missing assets that show up in exports
+- **Claude MCP, stage 1:** a local MCP server lets Claude Code list, read, and see the pages of the open project
 
 ### Ideas
 
@@ -243,4 +251,3 @@ New features that still need a test by hand. A feature leaves this list once it 
 - **Smaller-screen layout:** the toolbar wraps onto a second row instead of scrolling sideways, the canvas tip shortens with "…", and the page buttons read "↑ Up / ↓ Down / Delete"
 - **Temporary images:** mark an image as Temporary in the Image inspector and check the TEMP badge, the amber hover text in HTML and PDF exports, the "Temporary images (to replace)" list on the PDF's last page, and that Replace... removes the mark
 - **Copy and paste images:** Ctrl+C / Ctrl+V and Ctrl+D on an image or missing asset (also from inside a panel, and onto another page). The copy keeps its name, size, turn, and Temporary mark, and lands on the page a little offset. The Move Into / Move Out of Panel button now sits at the top of the Image inspector
-- **Claude MCP, stage 1 (Claude reads pages):** restart Claude Code in the OpenKoma folder and allow the "openkoma" MCP server, then `npm run dev` and open the app. The "Claude" dot in the toolbar turns green (within about 15 seconds). Ask Claude to list the pages, read a page, and look at a page that is not open (the app flickers to it and back). Tested with a test script and a test browser: all three tools, the dot, and that other websites are refused. Not tested yet: inside a real Claude Code session, and with your own Chrome
