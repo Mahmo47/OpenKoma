@@ -216,11 +216,7 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 3. **Untested features:** built, waiting for a test by hand.
 4. **Roadmap > Done:** tested and working, and described under "Features".
 
-1. **Alternative dialogues:**
-   - How to use: a text box gets an input field in the properties where you can add alternative dialogues
-   - HTML behaviour: click a text box to switch between its alternative dialogues
-   - PDF behaviour: not decided yet, open for recommendations
-   - Trigger points (start and end): for example, D1 to D5 are in a panel. D1 has no alternatives. D2 is the trigger: switching D2 also switches D3 and D4 along with it. D5 always stays the same
+Nothing right now. (Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
 
 ## Refined features
 
