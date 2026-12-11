@@ -123,11 +123,29 @@ export type Bubble = {
   tail?: BubbleTail;
 };
 
+/**
+ * How the panels of a webtoon chapter connect. A panel leads to the next panel below it in its column, unless
+ * `next` says otherwise (a split into several paths, a join into another column, or an end).
+ */
+export type ChapterFlow = {
+  /** Panels whose next panels were set by hand: panel id -> the panels it leads to (empty: the path ends here). */
+  next: Record<string, string[]>;
+  /** The choice text shown at a split for the path that starts with this panel (panel id -> text). */
+  choices: Record<string, string>;
+};
+
 export type ProjectPage = {
   id: string;
   name: string;
   /** "chapter": a webtoon chapter, one long strip whose height follows its content. Left out for normal pages. */
   kind?: "chapter";
+  /**
+   * Chapters only: the width of one column of panels. Paths that split run side by side in columns, so the chapter
+   * gets wider. Left out until the chapter has had more than one column (then the canvas width is the column width).
+   */
+  laneWidth?: number;
+  /** Chapters only: how the panels connect (splits into paths and joins). Left out while it is one straight strip. */
+  flow?: ChapterFlow;
   canvas: CanvasConfig;
   panels: Panel[];
   /** Images placed freely on the page (not inside a panel), bottom to top. Drawn above panels and below text. */

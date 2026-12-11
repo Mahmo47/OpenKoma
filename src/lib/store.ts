@@ -56,9 +56,17 @@ import {
   CHAPTER_DEFAULT_WIDTH,
   CHAPTER_MAX_HEIGHT,
   fitChapterHeights,
-  getNextChapterPanelBox,
+  getChapterGraph,
+  getLaneAt,
+  getNextLanePanelBox,
+  getPanelLane,
   isChapter,
-  scalePageContent
+  sanitizeFlow,
+  scalePageContent,
+  setChoiceText,
+  setLaneWidth,
+  setPanelNext as setFlowNext,
+  splitAfterPanel
 } from "./chapter";
 import {
   acceptSuggestions as acceptSuggestionsInProject,
@@ -128,6 +136,8 @@ type EditorStore = {
   previewSuggestion?: { id: string; option: number };
   /** Layout suggestions only: show the page as it is now instead of the suggested layout. */
   previewShowBefore: boolean;
+  /** Chapters: after "Connect to...", the panel that the next clicked panel gets connected from. */
+  connectFromPanelId?: string;
 
   setNotice: (notice?: string) => void;
   setPreviewSuggestion: (preview?: { id: string; option: number }) => void;
@@ -152,6 +162,18 @@ type EditorStore = {
   setCanvasSize: (width: number, height: number) => void;
   /** Turns the open page into a webtoon chapter (800 px wide) or back into an A4 page, scaling its content to fit. */
   setPageIsChapter: (chapter: boolean) => void;
+  /** Chapters: splits the path after a panel into one more path beside it (selects the new panel). */
+  splitPanelPath: (panelId: string) => void;
+  /** Chapters: waits for a click on the panel to connect from `panelId` to (undefined stops waiting). */
+  setConnectFrom: (panelId: string | undefined) => void;
+  /** Chapters: `from` then also leads to `to` (a join; a panel that ran on by itself now leads only to `to`). */
+  connectPanels: (from: string, to: string) => void;
+  /** Chapters: sets by hand which panels a panel leads to (empty: the path ends there). */
+  setPanelNext: (panelId: string, targets: string[]) => void;
+  /** Chapters: the panel leads to the next panel below it again, by itself. */
+  resetPanelNext: (panelId: string) => void;
+  /** Chapters: the choice text for the path that starts with this panel. */
+  setPanelChoiceText: (panelId: string, text: string) => void;
   setAllPanelsStyle: (style: { borderRadius?: number; borderWidth?: number }) => void;
 
   setActivePage: (id: string) => void;
@@ -1891,6 +1913,28 @@ function sanitizeCanvas(canvas: Partial<ProjectPage["canvas"]> | undefined): Pro
   };
 }
 
+/** The chapter column of the selected panel, image or text box (column 0 when nothing is selected). */
+function getSelectionLane(state: Pick<EditorStore, "selection">, page: ProjectPage): number {
+  const selection = state.selection;
+  if (!selection) {
+    return 0;
+  }
+  if (selection.kind === "panel") {
+    const panel = page.panels.find((entry) => entry.id === selection.id);
+    return panel ? getPanelLane(page, panel) : 0;
+  }
+  if (selection.kind === "bubble") {
+    const bubble = page.bubbles.find((entry) => entry.id === selection.id);
+    return bubble ? getLaneAt(page, bubble.x + bubble.width / 2) : 0;
+  }
+  const panel = selection.panelId ? page.panels.find((entry) => entry.id === selection.panelId) : undefined;
+  if (panel) {
+    return getPanelLane(page, panel);
+  }
+  const item = page.images.find((entry) => entry.id === selection.id);
+  return item ? getLaneAt(page, item.x + item.width / 2) : 0;
+}
+
 function sanitizePage(page: Partial<ProjectPage> | undefined, index: number): ProjectPage {
   const fallbackName = `Page ${index + 1}`;
   const safePanels = Array.isArray(page?.panels) ? page.panels.map((entry) => sanitizePanel(entry)) : [];
@@ -1903,6 +1947,8 @@ function sanitizePage(page: Partial<ProjectPage> | undefined, index: number): Pr
     id: page?.id || uuidv4(),
     name: (typeof page?.name === "string" && page.name.trim()) || fallbackName,
     ...(page?.kind === "chapter" ? { kind: "chapter" as const } : {}),
+    ...(page?.kind === "chapter" && typeof page.laneWidth === "number" && page.laneWidth >= 24 ? { laneWidth: page.laneWidth } : {}),
+    ...(page?.kind === "chapter" && sanitizeFlow(page.flow) ? { flow: sanitizeFlow(page.flow) } : {}),
     canvas: sanitizeCanvas(page?.canvas),
     panels: safePanels,
     images: safeImages,
@@ -2599,6 +2645,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
   notice: undefined,
   previewShowBefore: false,
+  connectFromPanelId: undefined,
 
   setNotice: (notice) => {
     set((state) => ({
@@ -2802,7 +2849,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       const factor = nextWidth / page.canvas.width;
       const nextProject = updateActivePage(state.project, (entry) => {
         const scaled = scalePageContent(entry, factor);
-        const { kind: _kind, ...rest } = scaled;
+        // Paths only exist in chapters; a page turned back keeps its panels but not the connections.
+        const { kind: _kind, laneWidth: _laneWidth, flow: _flow, ...rest } = scaled;
         return chapter
           ? { ...rest, kind: "chapter", canvas: { ...entry.canvas, width: nextWidth, preset: "custom" } }
           : { ...rest, canvas: { ...entry.canvas, width: a4.width, height: a4.height, preset: "A4", dpi: a4.dpi } };
@@ -2811,10 +2859,78 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     });
   },
 
+  splitPanelPath: (panelId) => {
+    set((state) => {
+      const page = getActivePage(state.project);
+      if (!isChapter(page)) {
+        return state;
+      }
+      const result = splitAfterPanel(page, panelId, (box) => createPanel(box));
+      if (!result) {
+        return state;
+      }
+      const nextProject = updateActivePage(state.project, () => result.page);
+      const historyState = withHistory(state, nextProject, "Split the path into one more path");
+      return historyState ? { ...historyState, selection: { kind: "panel", id: result.newPanelId }, connectFromPanelId: undefined } : state;
+    });
+  },
+
+  setConnectFrom: (panelId) => {
+    set({ connectFromPanelId: panelId });
+  },
+
+  connectPanels: (from, to) => {
+    set((state) => {
+      const page = getActivePage(state.project);
+      if (!isChapter(page) || from === to) {
+        return { connectFromPanelId: undefined };
+      }
+      const graph = getChapterGraph(page);
+      const current = graph.next.get(from) ?? [];
+      // A panel that ran on by itself now joins `to` instead; a split gets one more path.
+      const targets = graph.manual.has(from) ? [...current.filter((id) => id !== to), to] : [to];
+      const nextProject = updateActivePage(state.project, (entry) => setFlowNext(entry, from, targets));
+      const historyState = withHistory(state, nextProject, "Connected two panels");
+      return historyState ? { ...historyState, connectFromPanelId: undefined, selection: { kind: "panel", id: from } } : { connectFromPanelId: undefined };
+    });
+  },
+
+  setPanelNext: (panelId, targets) => {
+    set((state) => {
+      const nextProject = updateActivePage(state.project, (entry) => setFlowNext(entry, panelId, targets));
+      return withHistory(state, nextProject, targets.length === 0 ? "Ended the path here" : "Changed where a panel leads") ?? state;
+    });
+  },
+
+  resetPanelNext: (panelId) => {
+    set((state) => {
+      const nextProject = updateActivePage(state.project, (entry) => {
+        if (!entry.flow || !(panelId in entry.flow.next)) {
+          return entry;
+        }
+        const { [panelId]: _removed, ...next } = entry.flow.next;
+        return { ...entry, flow: { ...entry.flow, next } };
+      });
+      return withHistory(state, nextProject, "The panel leads to the panel below it again") ?? state;
+    });
+  },
+
+  setPanelChoiceText: (panelId, text) => {
+    set((state) => {
+      const nextProject = updateActivePage(state.project, (entry) => setChoiceText(entry, panelId, text));
+      return withHistory(state, nextProject, "Changed a choice text", `choice-${panelId}`) ?? state;
+    });
+  },
+
   setCanvasSize: (width, height) => {
     set((state) => {
       const nextWidth = Math.max(240, Math.round(width));
       const nextHeight = Math.max(240, Math.round(height));
+      // A chapter's width is the width of one column; its height follows its content.
+      if (isChapter(getActivePage(state.project))) {
+        const chapterProject = updateActivePage(state.project, (page) => setLaneWidth(page, nextWidth));
+        return withHistory(state, chapterProject, `Chapter column width set to ${nextWidth} px`) ?? state;
+      }
       const nextProject = updateActivePage(state.project, (page) => ({
         ...page,
         canvas: {
@@ -3077,8 +3193,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   addDefaultPanel: () => {
     set((state) => {
       const activePage = getActivePage(state.project);
-      // In a chapter, a new panel goes full width below the lowest one.
-      const panel = isChapter(activePage) ? createPanel(getNextChapterPanelBox(activePage)) : createDefaultPanelForCanvas(activePage.canvas);
+      // In a chapter, a new panel goes full width below the lowest panel of the selected item's column.
+      const panel = isChapter(activePage)
+        ? createPanel(getNextLanePanelBox(activePage, getSelectionLane(state, activePage)))
+        : createDefaultPanelForCanvas(activePage.canvas);
       const nextProject = updateActivePage(state.project, (page) => ({
         ...page,
         panels: [...page.panels, panel]

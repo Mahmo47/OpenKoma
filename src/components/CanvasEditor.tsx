@@ -11,8 +11,8 @@ import {
   useState
 } from "react";
 import Konva from "konva";
-import { Circle, Group, Layer, Line, Rect, Shape, Stage, Text, Transformer } from "react-konva";
-import { Bubble, ImageItem, Panel } from "../types";
+import { Arrow, Circle, Group, Label, Layer, Line, Rect, Shape, Stage, Tag, Text, Transformer } from "react-konva";
+import { Bubble, ImageItem, Panel, ProjectPage } from "../types";
 import { shouldPreserveImageTransparency } from "../lib/imageFormat";
 import {
   PANEL_EDGE_HANDLE_KEYS,
@@ -38,8 +38,21 @@ import {
   collectTemporaryImageNames,
   MissingAssetsByPage
 } from "../lib/assetExport";
-import { HtmlPage, measureImageHoverAreas, renderHtmlDocument, renderPagePieces } from "../lib/htmlExport";
-import { getPageSlices, isChapter } from "../lib/chapter";
+import { HtmlPage, HtmlPiece, measureImageHoverAreas, renderHtmlDocument, renderPagePieces } from "../lib/htmlExport";
+import {
+  CHAPTER_LANE_GAP,
+  getChapterGraph,
+  getChoiceLabel,
+  getLaneCount,
+  getLaneWidth,
+  getLaneX,
+  getMainPathNotes,
+  getPageSlices,
+  getPathLines,
+  getReaderPanels,
+  hasPaths,
+  isChapter
+} from "../lib/chapter";
 import { PagePictureProvider, setPagePictureProvider } from "../lib/claudeLink";
 import { getActivePage, getLayoutPreview, saveExportFile, useEditorStore } from "../lib/store";
 import BubbleShape from "./BubbleShape";
@@ -370,6 +383,9 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   const setNotice = useEditorStore((state) => state.setNotice);
   const setActivePage = useEditorStore((state) => state.setActivePage);
   const selectPanel = useEditorStore((state) => state.selectPanel);
+  const connectFromPanelId = useEditorStore((state) => state.connectFromPanelId);
+  const connectPanels = useEditorStore((state) => state.connectPanels);
+  const setConnectFrom = useEditorStore((state) => state.setConnectFrom);
   const selectBubble = useEditorStore((state) => state.selectBubble);
   const clearSelection = useEditorStore((state) => state.clearSelection);
   const updatePanel = useEditorStore((state) => state.updatePanel);
@@ -412,6 +428,32 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   const autoFitRef = useRef(true);
   const zoomAnchorRef = useRef<{ pointerX: number; pointerY: number; contentX: number; contentY: number; ratio: number } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  // PNG/PDF of a chapter with paths: show notes where other paths split off and join the main path.
+  const [showPathNotes, setShowPathNotes] = useState(false);
+
+  // Chapters with paths: lines between connected panels, choice texts, column gaps (editor only), and export notes.
+  const chapterPaths = useMemo(() => {
+    if (!hasPaths(activePage)) {
+      return null;
+    }
+    const page = activePage;
+    const gaps = Array.from({ length: getLaneCount(page) - 1 }, (_, index) => getLaneX(page, index + 1) - CHAPTER_LANE_GAP);
+    return { gaps, ...getPathLines(page), notes: getMainPathNotes(page) };
+  }, [activePage]);
+
+  // Esc stops waiting for the panel to connect to.
+  useEffect(() => {
+    if (!connectFromPanelId) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setConnectFrom(undefined);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [connectFromPanelId, setConnectFrom]);
   const shownLayoutPreview = isExporting ? undefined : layoutPreview;
   const renderPage = shownLayoutPreview?.page ?? activePage;
 
@@ -613,7 +655,8 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     exportWidth: number,
     exportHeight: number,
     draw: (stage: Konva.Stage) => T,
-    offsetY = 0
+    offsetY = 0,
+    offsetX = 0
   ): Promise<T> => {
     const stage = stageRef.current;
     if (!stage) {
@@ -639,7 +682,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
       stage.width(exportWidth);
       stage.height(exportHeight);
       stage.scale({ x: 1, y: 1 });
-      stage.position({ x: 0, y: -offsetY });
+      stage.position({ x: -offsetX, y: -offsetY });
       stage.batchDraw();
 
       return draw(stage);
@@ -658,6 +701,52 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
       stage.batchDraw();
       setIsExporting(false);
     }
+  };
+
+  /**
+   * A chapter with paths for the HTML export: each column is drawn on its own (band by band), and the page gets
+   * how the panels connect, so the reader can choose a path at each split.
+   */
+  const renderChapterPaths = async (page: ProjectPage): Promise<HtmlPage> => {
+    const laneWidth = getLaneWidth(page);
+    const slices = getPageSlices(page);
+    const lanes: HtmlPiece[][] = [];
+    let background = "#ffffff";
+    for (let lane = 0; lane < getLaneCount(page); lane += 1) {
+      const laneX = getLaneX(page, lane);
+      const pieces: HtmlPiece[] = [];
+      for (const slice of slices) {
+        const band = { ...slice, x: laneX, width: laneWidth };
+        const rendered = await withExportStage(laneWidth, slice.height, (stage) => renderPagePieces(stage, page, band), slice.y, laneX);
+        background = rendered.background;
+        pieces.push(...rendered.pieces.map((piece) => ({ ...piece, rect: { ...piece.rect, x: piece.rect.x - laneX } })));
+      }
+      lanes.push(pieces);
+    }
+    const graph = getChapterGraph(page);
+    const choices: Record<string, string> = {};
+    graph.panels.forEach((panel) => {
+      choices[panel.id] = getChoiceLabel(page, panel);
+    });
+    const start = graph.panels.find((panel) => panel.lane === 0) ?? graph.panels[0];
+    return {
+      name: page.name,
+      width: page.canvas.width,
+      height: page.canvas.height,
+      background,
+      pieces: [],
+      chapter: true,
+      paths: {
+        laneWidth,
+        laneGap: CHAPTER_LANE_GAP,
+        lanes,
+        panels: getReaderPanels(page, graph),
+        next: Object.fromEntries(graph.next),
+        choices,
+        start: start?.id ?? null,
+        lines: getPathLines(page, graph)
+      }
+    };
   };
 
   const captureStageDataUrl = (exportWidth: number, exportHeight: number, offsetY = 0) =>
@@ -716,10 +805,14 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
               await waitForStageRefresh();
             }
             // A chapter is saved as page-sized slices (_part_01, _part_02, ...), because browsers cannot draw very tall pictures.
-            const slices = getPageSlices(page);
+            // A chapter with paths: only the main path (first column), with notes where other paths split off and join.
+            const mainOnly = hasPaths(page);
+            const exportWidth = mainOnly ? getLaneWidth(page) : page.canvas.width;
+            const slices = getPageSlices(page, true);
+            setShowPathNotes(mainOnly);
             for (let part = 0; part < slices.length; part += 1) {
               const slice = slices[part];
-              const dataUrl = await captureStageDataUrl(page.canvas.width, slice.height, slice.y);
+              const dataUrl = await captureStageDataUrl(exportWidth, slice.height, slice.y);
               const pageSuffix = scope === "all" ? `_page_${String(index + 1).padStart(2, "0")}` : "";
               const partSuffix = slices.length > 1 ? `_part_${String(part + 1).padStart(2, "0")}` : "";
               const blob = await (await fetch(dataUrl)).blob();
@@ -731,6 +824,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
           const message = error instanceof Error ? error.message : "PNG export failed";
           setNotice(message);
         } finally {
+          setShowPathNotes(false);
           if (useEditorStore.getState().project.activePageId !== originalPageId) {
             setActivePage(originalPageId);
             await waitForStageRefresh();
@@ -753,6 +847,10 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             }
             assetCount += collectAssetMarkers(page).length;
             temporaryCount += collectTemporaryImageNames(page).length;
+            if (hasPaths(page)) {
+              renderedPages.push(await renderChapterPaths(page));
+              continue;
+            }
             // A chapter is drawn band by band (browsers cannot draw very tall pictures), then put back together.
             const slices = getPageSlices(page);
             const bands: HtmlPage[] = [];
@@ -809,13 +907,17 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
 
             // A chapter becomes several PDF pages (page-sized slices); a normal page is one slice.
             const pageNumber = project.pages.indexOf(page) + 1;
-            const slices = getPageSlices(page);
+            // A chapter with paths: only the main path (first column), with notes where other paths split off and join.
+            const mainOnly = hasPaths(page);
+            const exportWidth = mainOnly ? getLaneWidth(page) : page.canvas.width;
+            const slices = getPageSlices(page, true);
+            setShowPathNotes(mainOnly);
             for (let part = 0; part < slices.length; part += 1) {
               const slice = slices[part];
-              const band = slices.length > 1 ? slice : undefined;
+              const band = slices.length > 1 || mainOnly ? { ...slice, x: 0, width: exportWidth } : undefined;
               // The picture, plus where each image can be hovered (measured from its visible pixels).
               const { dataUrl, hoverAreas } = await withExportStage(
-                page.canvas.width,
+                exportWidth,
                 slice.height,
                 (stage) => ({
                   dataUrl: stage.toDataURL({ mimeType: "image/png", pixelRatio: 2 }),
@@ -826,22 +928,22 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                 }),
                 slice.y
               );
-              const orientation = getOrientation(page.canvas.width, slice.height);
+              const orientation = getOrientation(exportWidth, slice.height);
 
               if (!doc) {
                 doc = new jsPDF({
                   orientation,
                   unit: "px",
-                  format: [page.canvas.width, slice.height],
+                  format: [exportWidth, slice.height],
                   // No compression: jsPDF then stores form fields in a way PDF viewers ignore, which hides the asset tooltips.
                   // The page images are compressed PNGs anyway, so the file is barely larger.
                   compress: false
                 });
               } else {
-                doc.addPage([page.canvas.width, slice.height], orientation);
+                doc.addPage([exportWidth, slice.height], orientation);
               }
 
-              doc.addImage(dataUrl, "PNG", 0, 0, page.canvas.width, slice.height, undefined, "FAST");
+              doc.addImage(dataUrl, "PNG", 0, 0, exportWidth, slice.height, undefined, "FAST");
 
               // Hovering an image shows its name (PDF tooltip). Field names must be unique, so slices count on.
               addPdfImageTooltips(pdf, doc, hoverAreas, slices.length > 1 ? pageNumber * 1000 + part + 1 : pageNumber);
@@ -856,7 +958,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
           }
 
           if (doc && missingAssets.length > 0) {
-            addMissingAssetsPages(doc, missingAssets, pages[0].canvas.width, getPageSlices(pages[0])[0].height);
+            addMissingAssetsPages(doc, missingAssets, getLaneWidth(pages[0]), getPageSlices(pages[0])[0].height);
           }
 
           const saved = doc ? await saveExportFile(doc.output("blob"), filename) : { inFolder: false, where: "Downloads" };
@@ -869,6 +971,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
           const message = error instanceof Error ? error.message : "PDF export failed";
           setNotice(message);
         } finally {
+          setShowPathNotes(false);
           if (useEditorStore.getState().project.activePageId !== originalPageId) {
             setActivePage(originalPageId);
             await waitForStageRefresh();
@@ -897,6 +1000,18 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     }
 
     const target = event.target;
+    // After "Connect to...", the next click picks the panel to connect to (anything else stops waiting).
+    const connectFrom = useEditorStore.getState().connectFromPanelId;
+    if (connectFrom) {
+      const panelNode = target?.findAncestor?.(".panel-node", true);
+      const panelId = typeof panelNode?.id?.() === "string" ? panelNode.id().replace(/^panel-/, "") : undefined;
+      if (panelId && panelId !== connectFrom) {
+        connectPanels(connectFrom, panelId);
+      } else {
+        setConnectFrom(undefined);
+      }
+      return;
+    }
     const onPanel = Boolean(target?.findAncestor?.(".panel-node", true));
     const onBubble = Boolean(target?.findAncestor?.(".bubble-node", true));
     const onTransformer = Boolean(target?.findAncestor?.(".selection-transformer", true));
@@ -1491,6 +1606,60 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                   }}
                 />
               </Layer>
+              {chapterPaths && !isExporting && !shownLayoutPreview ? (
+                // Chapter paths (editor only): column gaps, lines between connected panels, choice texts, and path ends.
+                <Layer listening={false}>
+                  {chapterPaths.gaps.map((x) => (
+                    <Rect key={`gap-${x}`} x={x} y={0} width={CHAPTER_LANE_GAP} height={activePage.canvas.height} fill="rgba(100,116,139,0.14)" />
+                  ))}
+                  {chapterPaths.links.map((link) => (
+                    <Arrow
+                      key={link.key}
+                      points={link.points}
+                      stroke="#8b5cf6"
+                      fill="#8b5cf6"
+                      strokeWidth={3 / zoom}
+                      pointerLength={10 / zoom}
+                      pointerWidth={10 / zoom}
+                      lineJoin="round"
+                    />
+                  ))}
+                  {chapterPaths.labels.map((label) => (
+                    <Label key={`label-${label.key}`} x={label.x} y={label.y - 6 / zoom} opacity={0.95}>
+                      <Tag fill="#8b5cf6" cornerRadius={8 / zoom} pointerDirection="down" pointerWidth={8 / zoom} pointerHeight={5 / zoom} />
+                      <Text text={label.text} fontSize={13 / zoom} padding={5 / zoom} fill="#ffffff" fontStyle="bold" />
+                    </Label>
+                  ))}
+                  {chapterPaths.ends.map((end) => (
+                    <Label key={`end-${end.key}`} x={end.x} y={end.y + 22 / zoom}>
+                      <Tag fill="#64748b" cornerRadius={8 / zoom} pointerDirection="up" pointerWidth={8 / zoom} pointerHeight={5 / zoom} />
+                      <Text text="Path ends" fontSize={12 / zoom} padding={4 / zoom} fill="#ffffff" />
+                    </Label>
+                  ))}
+                </Layer>
+              ) : null}
+              {chapterPaths && isExporting && showPathNotes ? (
+                // PNG/PDF of the main path: where other paths split off and join.
+                <Layer listening={false}>
+                  {chapterPaths.notes.map((note, index) => (
+                    <Group key={`note-${index}`} x={note.x} y={note.y}>
+                      <Rect width={note.width} height={note.height} fill="#ede9fe" stroke="#8b5cf6" strokeWidth={1.5} cornerRadius={8} />
+                      <Text
+                        width={note.width}
+                        height={note.height}
+                        text={note.text}
+                        fontSize={14}
+                        fill="#4c1d95"
+                        align="center"
+                        verticalAlign="middle"
+                        wrap="none"
+                        ellipsis
+                        padding={6}
+                      />
+                    </Group>
+                  ))}
+                </Layer>
+              ) : null}
               {shownLayoutPreview ? (
                 // Marks for the previewed layout suggestion: new items violet, changed items light violet, removed items red.
                 <Layer listening={false}>

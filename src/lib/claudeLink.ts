@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import type { Bubble, BubbleType, ImageItem, LayoutChange, Panel, Project, ProjectPage } from "../types";
-import { isChapter } from "./chapter";
+import { getChapterGraph, hasPaths, isChapter } from "./chapter";
 import { RECT_PANEL_SHAPE } from "./panelGeometry";
 import {
   describeLayoutChanges,
@@ -208,6 +208,20 @@ function describeImage(image: ImageItem, index: number) {
   };
 }
 
+/** A chapter's paths for Claude: each panel's column and where it leads, with the choice texts at splits. */
+function describePaths(page: ProjectPage) {
+  const graph = getChapterGraph(page);
+  return {
+    note: "The chapter splits into paths that run side by side in columns (column 1 is the main path). Each panel leads to the panels listed in leadsTo; several mean the reader chooses, by the choice texts. An empty list ends the path.",
+    panels: graph.panels.map((panel) => ({
+      panel: panel.number,
+      column: panel.lane + 1,
+      leadsTo: (graph.next.get(panel.id) ?? []).map((id) => graph.byId.get(id)!.number),
+      ...(page.flow?.choices[panel.id]?.trim() ? { choiceText: page.flow.choices[panel.id].trim() } : {})
+    }))
+  };
+}
+
 function describePanel(panel: Panel, index: number) {
   const skewed = (Object.keys(RECT_PANEL_SHAPE) as (keyof typeof RECT_PANEL_SHAPE)[]).some(
     (key) => Math.abs(panel.shape[key] - RECT_PANEL_SHAPE[key]) > 0.001
@@ -249,6 +263,7 @@ function describePage(project: Project, page: ProjectPage) {
       : {}),
     note: "Positions are in page pixels from the top-left corner; images inside a panel use the panel's own coordinates. Lists go bottom to top (later items are drawn on top). Panels, text boxes, and images are numbered from 1 in list order.",
     panels: page.panels.map(describePanel),
+    ...(hasPaths(page) ? { paths: describePaths(page) } : {}),
     textBoxes: page.bubbles.map((bubble, index) => {
       const panel = panelOfBubble(page, bubble);
       const pending = getPendingSuggestions(project).some((suggestion) => suggestion.kind === "text" && suggestion.bubbleId === bubble.id);

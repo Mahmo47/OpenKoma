@@ -26,6 +26,7 @@ import {
   resizeVisibleCropFromEdgeWithRatio
 } from "../lib/cropGeometry";
 import { getActivePage, ImageRef, useEditorStore } from "../lib/store";
+import { getChapterGraph, isChapter } from "../lib/chapter";
 import NumberInput from "./NumberInput";
 import { useImageSource } from "./ImageItemNode";
 import { getImageItemBox } from "../lib/panelRender";
@@ -730,6 +731,101 @@ function CropEditor({ panel, onSetCrop, onResetCrop }: CropTarget) {
   );
 }
 
+/**
+ * Chapters: where the selected panel's path goes. Split it into more paths, connect it to another panel (a join),
+ * end it, and name the choice that leads to it.
+ */
+function ChapterPathSection({ panel }: { panel: Panel }) {
+  const page = useEditorStore((state) => getActivePage(state.project));
+  const connectFromPanelId = useEditorStore((state) => state.connectFromPanelId);
+  const splitPanelPath = useEditorStore((state) => state.splitPanelPath);
+  const setConnectFrom = useEditorStore((state) => state.setConnectFrom);
+  const setPanelNext = useEditorStore((state) => state.setPanelNext);
+  const resetPanelNext = useEditorStore((state) => state.resetPanelNext);
+  const setPanelChoiceText = useEditorStore((state) => state.setPanelChoiceText);
+  const selectPanel = useEditorStore((state) => state.selectPanel);
+  const graph = useMemo(() => (isChapter(page) ? getChapterGraph(page) : undefined), [page]);
+  const self = graph?.byId.get(panel.id);
+  if (!graph || !self) {
+    return null;
+  }
+  const next = graph.next.get(panel.id) ?? [];
+  const manual = graph.manual.has(panel.id);
+  // A panel that one of several paths starts with gets a choice text (shown on the button in the HTML export).
+  const startsPath = (graph.previous.get(panel.id) ?? []).some((id) => (graph.next.get(id)?.length ?? 0) > 1);
+  const waiting = connectFromPanelId === panel.id;
+  const name = (id: string) => {
+    const target = graph.byId.get(id);
+    if (!target) {
+      return "Panel";
+    }
+    const choice = page.flow?.choices[id]?.trim();
+    return `Panel ${target.number}${target.lane !== self.lane ? ` (column ${target.lane + 1})` : ""}${choice ? `: ${choice}` : ""}`;
+  };
+
+  return (
+    <div className={sectionClass}>
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">Path</h3>
+        <span className="studio-chip px-2.5 py-1 text-[11px]">Column {self.lane + 1}</span>
+      </div>
+      {startsPath ? (
+        <label className="block space-y-1">
+          <span className={labelClass}>Choice text</span>
+          <input
+            className={inputClass}
+            value={page.flow?.choices[panel.id] ?? ""}
+            placeholder={`Panel ${self.number}`}
+            maxLength={200}
+            onChange={(event) => setPanelChoiceText(panel.id, event.target.value)}
+          />
+          <span className="block text-xs text-[var(--text-secondary)]">The button that leads here in the HTML export.</span>
+        </label>
+      ) : null}
+      <div className="space-y-1.5">
+        <p className={labelClass}>{next.length > 1 ? "Splits into" : "Leads to"}</p>
+        {next.length === 0 ? <p className="text-sm text-[var(--text-secondary)]">Nothing: the path ends here.</p> : null}
+        {next.map((id) => (
+          <div key={id} className="flex items-center gap-2">
+            <button type="button" className={`${buttonClass} min-w-0 flex-1 truncate text-left`} title="Select this panel" onClick={() => selectPanel(id)}>
+              {name(id)}
+            </button>
+            <button
+              type="button"
+              className={buttonClass}
+              title="Remove this connection"
+              aria-label={`Remove the connection to ${name(id)}`}
+              onClick={() => setPanelNext(panel.id, next.filter((entry) => entry !== id))}
+            >
+              ×
+            </button>
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={primaryButtonClass} onClick={() => splitPanelPath(panel.id)}>
+          {next.length > 1 ? "Add a path" : "Split here"}
+        </button>
+        <button type="button" className={waiting ? primaryButtonClass : buttonClass} onClick={() => setConnectFrom(waiting ? undefined : panel.id)}>
+          {waiting ? "Cancel" : "Connect to..."}
+        </button>
+        {manual ? (
+          <button type="button" className={buttonClass} onClick={() => resetPanelNext(panel.id)} title="Lead to the next panel below in this column, by itself">
+            Reset
+          </button>
+        ) : next.length > 0 ? (
+          <button type="button" className={buttonClass} onClick={() => setPanelNext(panel.id, [])}>
+            End path here
+          </button>
+        ) : null}
+      </div>
+      {waiting ? (
+        <p className="text-xs font-medium text-violet-600">Click the panel this one should lead to. Esc cancels.</p>
+      ) : null}
+    </div>
+  );
+}
+
 function PanelInspector({ panel }: { panel: Panel }) {
   const updatePanel = useEditorStore((state) => state.updatePanel);
   const importLocalImagesToPanel = useEditorStore((state) => state.importLocalImagesToPanel);
@@ -785,6 +881,7 @@ function PanelInspector({ panel }: { panel: Panel }) {
 
   return (
     <div className="space-y-3">
+      <ChapterPathSection panel={panel} />
       <div className={sectionClass}>
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">Panel Properties</h3>

@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isChapter } from "../lib/chapter";
+import { getLaneWidth, isChapter } from "../lib/chapter";
 import { useClaudeLinkStore } from "../lib/claudeLink";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "../lib/store";
 import NumberInput from "./NumberInput";
@@ -113,9 +113,10 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   const imageFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setCanvasWidth(activePage.canvas.width);
+    // A chapter's width field is the width of one column (paths add columns beside it).
+    setCanvasWidth(isChapter(activePage) ? getLaneWidth(activePage) : activePage.canvas.width);
     setCanvasHeight(activePage.canvas.height);
-  }, [activePage.canvas.height, activePage.canvas.width, activePage.id]);
+  }, [activePage.canvas.height, activePage.canvas.width, activePage.id, activePage.laneWidth, activePage.kind]);
 
   useEffect(() => {
     const sample = activePage.panels[0];

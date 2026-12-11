@@ -1,5 +1,6 @@
 import Konva from "konva";
 import { ImageItem, Panel, ProjectPage } from "../types";
+import type { PathLines, ReaderPanel } from "./chapter";
 import { escapeHtml } from "./assetExport";
 import { getPanelCanvasPoint, getPanelLocalPoints } from "./panelGeometry";
 
@@ -33,6 +34,20 @@ export type HtmlPage = {
   pieces: HtmlPiece[];
   /** A webtoon chapter: shown as one long strip in its own view. */
   chapter?: boolean;
+  /** A chapter with paths: its columns, drawn on their own, and how the panels connect. `pieces` is then empty. */
+  paths?: HtmlPaths;
+};
+
+/** A chapter with paths for the HTML reader (coordinates in page pixels; pieces in their column's coordinates). */
+export type HtmlPaths = {
+  laneWidth: number;
+  laneGap: number;
+  lanes: HtmlPiece[][];
+  panels: ReaderPanel[];
+  next: Record<string, string[]>;
+  choices: Record<string, string>;
+  start: string | null;
+  lines: PathLines;
 };
 
 function intersect(a: Rect, b: Rect): Rect | null {
@@ -72,8 +87,11 @@ function getImageHover(item: ImageItem): HtmlPiece["hover"] {
 
 type PagePart = { node: Konva.Node; kind: HtmlPiece["kind"]; rect: Rect | null; hover?: HtmlPiece["hover"] };
 
-/** A horizontal band of the page, for drawing long chapters in slices: from `y`, `height` tall. */
-export type PageBand = { y: number; height: number };
+/**
+ * A part of the page, for drawing long chapters in slices: from `y`, `height` tall, and (for one column of a chapter)
+ * from `x`, `width` wide. The stage shows exactly this part.
+ */
+export type PageBand = { y: number; height: number; x?: number; width?: number };
 
 /**
  * Finds every drawable part of the page on the stage, in drawing order (bottom to top), cut to the band
@@ -81,7 +99,7 @@ export type PageBand = { y: number; height: number };
  */
 function collectPageParts(stage: Konva.Stage, page: ProjectPage, band?: PageBand): PagePart[] {
   const pageRect: Rect = band
-    ? { x: 0, y: band.y, width: page.canvas.width, height: band.height }
+    ? { x: band.x ?? 0, y: band.y, width: band.width ?? page.canvas.width, height: band.height }
     : { x: 0, y: 0, width: page.canvas.width, height: page.canvas.height };
   const parts: PagePart[] = [];
 
@@ -187,10 +205,11 @@ export function renderPagePieces(stage: Konva.Stage, page: ProjectPage, band?: P
   const background = stage.findOne<Konva.Rect>(".canvas-bg");
   // With a band, the stage shows only that band (moved up by band.y), so the picture is taken that much higher.
   const shiftY = band?.y ?? 0;
+  const shiftX = band?.x ?? 0;
   const pieces = drawPartsOneByOne(stage, collectPageParts(stage, page, band), (part, rect) => ({
     kind: part.kind,
     rect,
-    dataUrl: stage.toDataURL({ ...rect, y: rect.y - shiftY, pixelRatio: PIECE_PIXEL_RATIO, mimeType: "image/png" }),
+    dataUrl: stage.toDataURL({ ...rect, x: rect.x - shiftX, y: rect.y - shiftY, pixelRatio: PIECE_PIXEL_RATIO, mimeType: "image/png" }),
     hover: part.hover
   }));
 
@@ -216,10 +235,11 @@ const MEASURE_SIZE = 400;
  */
 export function measureImageHoverAreas(stage: Konva.Stage, page: ProjectPage, band?: PageBand): ImageHoverArea[] {
   const shiftY = band?.y ?? 0;
+  const shiftX = band?.x ?? 0;
   // All parts are hidden while measuring (not only the other images), so borders and text never count as the image.
   return drawPartsOneByOne(stage, collectPageParts(stage, page, band), (part, rect) => {
     const scale = Math.min(1, MEASURE_SIZE / Math.max(rect.width, rect.height));
-    const canvas = stage.toCanvas({ ...rect, y: rect.y - shiftY, pixelRatio: scale });
+    const canvas = stage.toCanvas({ ...rect, x: rect.x - shiftX, y: rect.y - shiftY, pixelRatio: scale });
     const context = canvas.getContext("2d");
     if (!context || canvas.width === 0 || canvas.height === 0) {
       return null;
@@ -254,7 +274,7 @@ export function measureImageHoverAreas(stage: Konva.Stage, page: ProjectPage, ba
 
 const percent = (value: number, total: number) => `${((100 * value) / total).toFixed(4)}%`;
 
-function renderPiece(piece: HtmlPiece, page: HtmlPage): string {
+function renderPiece(piece: HtmlPiece, page: { width: number; height: number }): string {
   const style = [
     `left:${percent(piece.rect.x, page.width)}`,
     `top:${percent(piece.rect.y, page.height)}`,
@@ -270,6 +290,53 @@ function renderPiece(piece: HtmlPiece, page: HtmlPage): string {
   return `<img class="piece image${status}" style="${style}" src="${piece.dataUrl}" alt="${escapeHtml(label)}" data-name="${escapeHtml(label)}">`;
 }
 
+/**
+ * A chapter with paths: a reader that shows one path at a time (choose at each split), and a "Show all paths" view
+ * with every column side by side. The reader is built by the page's script from copies of the columns.
+ */
+function renderPathsSection(page: HtmlPage, paths: HtmlPaths, index: number, name: string, hidden: string): string {
+  const laneSize = { width: paths.laneWidth, height: page.height };
+  const strips = paths.lanes
+    .map((pieces, lane) => {
+      const left = lane * (paths.laneWidth + paths.laneGap);
+      const style = `left:${percent(left, page.width)};width:${percent(paths.laneWidth, page.width)};top:0;height:100%;background:${escapeHtml(page.background)}`;
+      return `<div class="strip" style="${style}">
+      ${pieces.map((piece) => renderPiece(piece, laneSize)).join("\n      ")}
+    </div>`;
+    })
+    .join("\n    ");
+  const svg = `<svg class="lines" viewBox="0 0 ${page.width} ${page.height}" preserveAspectRatio="none" aria-hidden="true">
+      <defs><marker id="arrow-${index + 1}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker></defs>
+      ${paths.lines.links
+        .map((link) => `<polyline points="${link.points.join(" ")}" marker-end="url(#arrow-${index + 1})"/>`)
+        .join("\n      ")}
+      ${paths.lines.labels
+        .map((label) => `<text x="${label.x}" y="${label.y + 40}" text-anchor="middle">${escapeHtml(label.text)}</text>`)
+        .join("\n      ")}
+    </svg>`;
+  const data = JSON.stringify({
+    laneWidth: paths.laneWidth,
+    height: page.height,
+    panels: paths.panels,
+    next: paths.next,
+    choices: paths.choices,
+    start: paths.start
+  }).replace(/</g, "\\u003c");
+  // The overview is about 400 px per column wide; with many columns it scrolls sideways in its own box.
+  const graphWidth = Math.round((400 * page.width) / paths.laneWidth);
+  return `<section class="page chapter paths" id="page-${index + 1}"${hidden}>
+  <div class="paths-head"><h2>${name}</h2><label class="show-all"><input type="checkbox"> Show all paths</label></div>
+  <div class="reader" aria-label="${name}"></div>
+  <div class="graph-box" hidden>
+  <div class="graph" style="aspect-ratio:${page.width} / ${page.height};width:${graphWidth}px;background:#e2e8f0">
+    ${strips}
+    ${svg}
+  </div>
+  </div>
+  <script type="application/json" class="paths-data">${data}</script>
+</section>`;
+}
+
 /** A standalone web page: every page is a stack of separate pictures, and hovering an image shows its name. */
 export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): string {
   const title = escapeHtml(projectName);
@@ -283,6 +350,9 @@ export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): stri
       const baseWidth = page.chapter ? 800 : Math.round(950 * Math.sqrt(page.width / page.height));
       const sheetStyle = `aspect-ratio:${page.width} / ${page.height};width:${baseWidth}px;background:${escapeHtml(page.background)}`;
       const hidden = tabbed && index > 0 ? " hidden" : "";
+      if (page.paths) {
+        return renderPathsSection(page, page.paths, index, name, hidden);
+      }
       return `<section class="page${page.chapter ? " chapter" : ""}" id="page-${index + 1}"${hidden}>
   <h2>${name}</h2>
   <div class="sheet" style="${sheetStyle}" role="img" aria-label="${name}">
@@ -318,6 +388,20 @@ export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): stri
     .tabs button[aria-current="true"] { background: #111827; border-color: #111827; color: #fff; }
     .tabs .tag { margin-left: 4px; padding: 0 6px; border-radius: 999px; background: #8b5cf6; color: #fff; font-size: 11px; }
     .page.chapter .sheet { box-shadow: 0 0 0 1px #0001; }
+    .paths-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; width: 800px; max-width: 100%; margin: 0 auto; }
+    .show-all { font-size: 14px; cursor: pointer; user-select: none; }
+    .reader { width: 800px; max-width: 100%; margin: 0 auto; }
+    .window { position: relative; overflow: hidden; width: 100%; }
+    .strip { position: absolute; overflow: hidden; }
+    .graph-box { width: min(100%, calc(100vw - 4rem)); margin: 0 auto; overflow-x: auto; }
+    .graph { position: relative; margin: 0 auto; overflow: hidden; max-width: none; }
+    .lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .lines polyline { fill: none; stroke: #8b5cf6; stroke-width: 3px; vector-effect: non-scaling-stroke; }
+    .lines text { fill: #5b21b6; font: 700 30px system-ui, sans-serif; paint-order: stroke; stroke: #fff; stroke-width: 6px; }
+    .choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 16px; background: #ede9fe; }
+    .choices button, .path-end button { padding: 8px 16px; border: 1px solid #8b5cf6; border-radius: 999px; background: #fff; color: #5b21b6; font: inherit; font-weight: 600; cursor: pointer; }
+    .choices button[aria-pressed="true"] { background: #8b5cf6; color: #fff; }
+    .path-end { padding: 16px; background: #f1f5f9; color: #475569; text-align: center; font-size: 14px; }
     @media print { body { padding: 0; background: white; } .tabs { display: none; } .page[hidden] { display: block; } .page { break-after: page; } .sheet { box-shadow: none; width: 100% !important; } #tip { display: none !important; } }
   </style>
 </head>
@@ -352,6 +436,93 @@ export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): stri
         });
         window.scrollTo(0, 0);
       });
+    });
+    // Chapters with paths: show one path, with buttons to choose where it goes at each split.
+    document.querySelectorAll(".page.paths").forEach((section) => {
+      const data = JSON.parse(section.querySelector(".paths-data").textContent);
+      const reader = section.querySelector(".reader");
+      const graph = section.querySelector(".graph");
+      const graphBox = section.querySelector(".graph-box");
+      const strips = Array.from(graph.querySelectorAll(".strip"));
+      const byId = {};
+      data.panels.forEach((panel) => { byId[panel.id] = panel; });
+      let picks = [];
+      section.querySelector(".show-all input").addEventListener("change", (event) => {
+        graphBox.hidden = !event.target.checked;
+        reader.hidden = event.target.checked;
+      });
+      function windowFor(run) {
+        const box = document.createElement("div");
+        const height = run.bottom - run.top;
+        box.className = "window";
+        box.style.aspectRatio = data.laneWidth + " / " + height;
+        const strip = strips[run.lane].cloneNode(true);
+        strip.style.left = "0";
+        strip.style.width = "100%";
+        strip.style.top = (-100 * run.top / height) + "%";
+        strip.style.height = (100 * data.height / height) + "%";
+        box.appendChild(strip);
+        return box;
+      }
+      function message(text) {
+        const box = document.createElement("div");
+        box.className = "path-end";
+        box.textContent = text;
+        return box;
+      }
+      function render() {
+        reader.textContent = "";
+        let current = data.start;
+        let run = null;
+        let pick = 0;
+        let seen = new Set();
+        const flush = () => { if (run) reader.appendChild(windowFor(run)); run = null; };
+        for (let steps = 0; current && steps < 5000; steps += 1) {
+          const panel = byId[current];
+          if (run && run.lane === panel.lane && Math.abs(run.bottom - panel.cropTop) < 0.5) {
+            run.bottom = panel.cropBottom;
+          } else {
+            flush();
+            run = { lane: panel.lane, top: panel.cropTop, bottom: panel.cropBottom };
+          }
+          seen.add(current);
+          const next = data.next[current] || [];
+          if (next.length === 0) {
+            flush();
+            reader.appendChild(message("The end of this path."));
+            return;
+          }
+          if (next.length === 1) {
+            if (seen.has(next[0])) {
+              flush();
+              reader.appendChild(message("This path goes back to an earlier panel."));
+              return;
+            }
+            current = next[0];
+            continue;
+          }
+          flush();
+          const index = pick;
+          const chosen = picks[index];
+          const row = document.createElement("div");
+          row.className = "choices";
+          next.forEach((id) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = data.choices[id];
+            button.setAttribute("aria-pressed", id === chosen ? "true" : "false");
+            button.addEventListener("click", () => { picks = picks.slice(0, index).concat([id]); render(); });
+            row.appendChild(button);
+          });
+          reader.appendChild(row);
+          if (!chosen) return;
+          pick += 1;
+          seen = new Set();
+          current = chosen;
+        }
+        flush();
+      }
+      render();
     });
     // Hovering an image shows its name next to the mouse. Clear (transparent) parts of a picture
     // let the mouse through to the image below, like clicks in the editor.
