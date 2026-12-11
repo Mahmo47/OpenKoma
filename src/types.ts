@@ -126,6 +126,8 @@ export type Bubble = {
 export type ProjectPage = {
   id: string;
   name: string;
+  /** "chapter": a webtoon chapter, one long strip whose height follows its content. Left out for normal pages. */
+  kind?: "chapter";
   canvas: CanvasConfig;
   panels: Panel[];
   /** Images placed freely on the page (not inside a panel), bottom to top. Drawn above panels and below text. */

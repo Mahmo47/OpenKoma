@@ -4,6 +4,7 @@ import { Panel, ProjectPage } from "../types";
 import { shouldPreserveImageTransparency } from "../lib/imageFormat";
 import { getPanelRenderTransform } from "../lib/panelGeometry";
 import { drawPanelPath } from "../lib/panelRender";
+import { isChapter } from "../lib/chapter";
 import { useEditorStore } from "../lib/store";
 import { getPendingSuggestions } from "../lib/suggestions";
 import BubbleShape from "./BubbleShape";
@@ -63,15 +64,17 @@ function toVerticalText(text: string) {
 
 function PageMiniPreview({ page }: { page: ProjectPage }) {
   const preview = useMemo(() => {
-    const scale = Math.min(1, 140 / page.canvas.width, 198 / page.canvas.height);
+    // A chapter is very tall: its thumbnail shows the top part at full thumbnail width.
+    const chapter = isChapter(page);
+    const scale = chapter ? Math.min(1, 140 / page.canvas.width) : Math.min(1, 140 / page.canvas.width, 198 / page.canvas.height);
     const width = Math.max(70, Math.round(page.canvas.width * scale));
-    const height = Math.max(100, Math.round(page.canvas.height * scale));
+    const height = chapter ? Math.min(198, Math.round(page.canvas.height * scale)) : Math.max(100, Math.round(page.canvas.height * scale));
     return {
       scale,
       width,
       height
     };
-  }, [page.canvas.height, page.canvas.width]);
+  }, [page]);
 
   return (
     <div
@@ -220,6 +223,7 @@ export default function PageSidebar() {
                     P{index + 1}
                   </span>
                   <span className="text-[11px] text-[var(--text-secondary)]">
+                    {isChapter(page) ? "Chapter · " : ""}
                     {page.canvas.width}x{page.canvas.height}
                   </span>
                 </div>

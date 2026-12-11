@@ -25,6 +25,7 @@ import {
   writeExportFile
 } from "./workspaceFolder";
 import {
+  CANVAS_PRESETS,
   clamp,
   createBubble as createBubbleFactory,
   createCanvasFromPreset,
@@ -51,6 +52,14 @@ import {
   Selection
 } from "../types";
 
+import {
+  CHAPTER_DEFAULT_WIDTH,
+  CHAPTER_MAX_HEIGHT,
+  fitChapterHeights,
+  getNextChapterPanelBox,
+  isChapter,
+  scalePageContent
+} from "./chapter";
 import {
   acceptSuggestions as acceptSuggestionsInProject,
   addLayoutSuggestion as addLayoutSuggestionToProject,
@@ -141,6 +150,8 @@ type EditorStore = {
   setProjectName: (name: string) => void;
   setCanvasPreset: (preset: CanvasPreset) => void;
   setCanvasSize: (width: number, height: number) => void;
+  /** Turns the open page into a webtoon chapter (800 px wide) or back into an A4 page, scaling its content to fit. */
+  setPageIsChapter: (chapter: boolean) => void;
   setAllPanelsStyle: (style: { borderRadius?: number; borderWidth?: number }) => void;
 
   setActivePage: (id: string) => void;
@@ -1540,10 +1551,12 @@ let lastMergeableHistory: { entry: HistoryEntry; key: string; time: number } | n
  */
 function withHistory(
   state: Pick<EditorStore, "project" | "historyPast" | "noticeHistory">,
-  nextProject: Project,
+  requestedProject: Project,
   message?: string,
   mergeKey?: string
 ) {
+  // Webtoon chapters grow and shrink with their content, as part of the same undo step.
+  const { project: nextProject, overLimit } = fitChapterHeights(requestedProject);
   const now = Date.now();
   const previousEntry = state.historyPast[state.historyPast.length - 1];
   const canMerge =
@@ -1577,12 +1590,19 @@ function withHistory(
     nextPast.shift();
   }
 
+  // A merged step already logged its message, so only log the first one.
+  const noticeState: Partial<ReturnType<typeof withNotice>> = canMerge ? {} : withNotice(state, entry.message);
   return {
     project: nextProject,
     historyPast: nextPast,
     historyFuture: [] as HistoryEntry[],
-    // A merged step already logged its message, so only log the first one.
-    ...(canMerge ? {} : withNotice(state, entry.message))
+    ...noticeState,
+    ...(overLimit
+      ? withNotice(
+          { noticeHistory: noticeState.noticeHistory ?? state.noticeHistory },
+          `A chapter can be at most ${CHAPTER_MAX_HEIGHT.toLocaleString("en-US")} px tall; anything lower is cut off. Start a new chapter for the rest`
+        )
+      : {})
   };
 }
 
@@ -1882,6 +1902,7 @@ function sanitizePage(page: Partial<ProjectPage> | undefined, index: number): Pr
   return {
     id: page?.id || uuidv4(),
     name: (typeof page?.name === "string" && page.name.trim()) || fallbackName,
+    ...(page?.kind === "chapter" ? { kind: "chapter" as const } : {}),
     canvas: sanitizeCanvas(page?.canvas),
     panels: safePanels,
     images: safeImages,
@@ -2770,6 +2791,26 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     });
   },
 
+  setPageIsChapter: (chapter) => {
+    set((state) => {
+      const page = getActivePage(state.project);
+      if (isChapter(page) === chapter) {
+        return state;
+      }
+      const a4 = CANVAS_PRESETS.A4;
+      const nextWidth = chapter ? CHAPTER_DEFAULT_WIDTH : a4.width;
+      const factor = nextWidth / page.canvas.width;
+      const nextProject = updateActivePage(state.project, (entry) => {
+        const scaled = scalePageContent(entry, factor);
+        const { kind: _kind, ...rest } = scaled;
+        return chapter
+          ? { ...rest, kind: "chapter", canvas: { ...entry.canvas, width: nextWidth, preset: "custom" } }
+          : { ...rest, canvas: { ...entry.canvas, width: a4.width, height: a4.height, preset: "A4", dpi: a4.dpi } };
+      });
+      return withHistory(state, nextProject, chapter ? "Turned the page into a webtoon chapter" : "Turned the chapter back into a page") ?? state;
+    });
+  },
+
   setCanvasSize: (width, height) => {
     set((state) => {
       const nextWidth = Math.max(240, Math.round(width));
@@ -3036,7 +3077,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   addDefaultPanel: () => {
     set((state) => {
       const activePage = getActivePage(state.project);
-      const panel = createDefaultPanelForCanvas(activePage.canvas);
+      // In a chapter, a new panel goes full width below the lowest one.
+      const panel = isChapter(activePage) ? createPanel(getNextChapterPanelBox(activePage)) : createDefaultPanelForCanvas(activePage.canvas);
       const nextProject = updateActivePage(state.project, (page) => ({
         ...page,
         panels: [...page.panels, panel]

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import type { Bubble, BubbleType, ImageItem, LayoutChange, Panel, Project, ProjectPage } from "../types";
+import { isChapter } from "./chapter";
 import { RECT_PANEL_SHAPE } from "./panelGeometry";
 import {
   describeLayoutChanges,
@@ -37,8 +38,15 @@ type ClaudeLinkStatus = "connected" | "disconnected" | "elsewhere";
 
 export const useClaudeLinkStore = create<{ status: ClaudeLinkStatus }>(() => ({ status: "disconnected" }));
 
-/** Makes a PNG of a page (as a data URL), switching to it for a moment if needed. Set by the canvas. */
-export type PagePictureProvider = (pageId: string, maxSide: number) => Promise<string>;
+/**
+ * Makes a PNG of a page (as a data URL), switching to it for a moment if needed. Set by the canvas.
+ * A long chapter comes in page-sized parts: `part` picks one (from 1), and the answer says how many there are.
+ */
+export type PagePictureProvider = (
+  pageId: string,
+  maxSide: number,
+  part?: number
+) => Promise<{ dataUrl: string; part: number; parts: number }>;
 
 let pagePictureProvider: PagePictureProvider | null = null;
 
@@ -122,8 +130,9 @@ async function handleRequest(request: LinkRequest): Promise<unknown> {
       }
       const page = findPage(project, request.params?.page);
       const maxSide = Number(request.params?.maxSide) || 1600;
-      const dataUrl = await pagePictureProvider(page.id, Math.max(200, Math.min(maxSide, 4000)));
-      return { page: pageLabel(project, page), dataUrl };
+      const part = Number(request.params?.part) || 1;
+      const picture = await pagePictureProvider(page.id, Math.max(200, Math.min(maxSide, 4000)), part);
+      return { page: pageLabel(project, page), ...picture };
     }
     case "suggest_text":
       return suggestText(project, request.params);
@@ -172,6 +181,7 @@ function describeProject(project: Project) {
       number: index + 1,
       name: page.name,
       size: `${page.canvas.width}x${page.canvas.height}`,
+      ...(isChapter(page) ? { chapter: true } : {}),
       panels: page.panels.length,
       textBoxes: page.bubbles.length,
       images: page.images.length + page.panels.reduce((sum, panel) => sum + panel.images.length, 0),
@@ -231,6 +241,12 @@ function describePage(project: Project, page: ProjectPage) {
   return {
     ...pageLabel(project, page),
     size: { width: page.canvas.width, height: page.canvas.height },
+    ...(isChapter(page)
+      ? {
+          chapter:
+            "This page is a webtoon chapter: one long strip of panels stacked downward. Its height follows its content. page_picture shows it in parts."
+        }
+      : {}),
     note: "Positions are in page pixels from the top-left corner; images inside a panel use the panel's own coordinates. Lists go bottom to top (later items are drawn on top). Panels, text boxes, and images are numbered from 1 in list order.",
     panels: page.panels.map(describePanel),
     textBoxes: page.bubbles.map((bubble, index) => {

@@ -25,7 +25,15 @@ function getHoverLabel(hover: ImageHoverInfo): string {
   return hover.missing ? `Missing asset: ${hover.name}` : hover.temporary ? `Temporary: ${hover.name}` : hover.name;
 }
 
-export type HtmlPage = { name: string; width: number; height: number; background: string; pieces: HtmlPiece[] };
+export type HtmlPage = {
+  name: string;
+  width: number;
+  height: number;
+  background: string;
+  pieces: HtmlPiece[];
+  /** A webtoon chapter: shown as one long strip in its own view. */
+  chapter?: boolean;
+};
 
 function intersect(a: Rect, b: Rect): Rect | null {
   const x = Math.max(a.x, b.x);
@@ -64,9 +72,17 @@ function getImageHover(item: ImageItem): HtmlPiece["hover"] {
 
 type PagePart = { node: Konva.Node; kind: HtmlPiece["kind"]; rect: Rect | null; hover?: HtmlPiece["hover"] };
 
-/** Finds every drawable part of the page on the stage, in drawing order (bottom to top). */
-function collectPageParts(stage: Konva.Stage, page: ProjectPage): PagePart[] {
-  const pageRect: Rect = { x: 0, y: 0, width: page.canvas.width, height: page.canvas.height };
+/** A horizontal band of the page, for drawing long chapters in slices: from `y`, `height` tall. */
+export type PageBand = { y: number; height: number };
+
+/**
+ * Finds every drawable part of the page on the stage, in drawing order (bottom to top), cut to the band
+ * (the whole page when no band is given). Rectangles are in page coordinates.
+ */
+function collectPageParts(stage: Konva.Stage, page: ProjectPage, band?: PageBand): PagePart[] {
+  const pageRect: Rect = band
+    ? { x: 0, y: band.y, width: page.canvas.width, height: band.height }
+    : { x: 0, y: 0, width: page.canvas.width, height: page.canvas.height };
   const parts: PagePart[] = [];
 
   for (const panel of page.panels) {
@@ -82,9 +98,14 @@ function collectPageParts(stage: Konva.Stage, page: ProjectPage): PagePart[] {
     }
     for (const item of panel.images) {
       const node = stage.findOne(`#image-${item.id}`);
-      if (node && panelRect) {
+      if (node) {
         // Panel images are cut off at the panel's edge, so their picture never needs to be larger than the panel.
-        parts.push({ node, kind: "image", rect: intersect(node.getClientRect({ relativeTo: stage }), panelRect), hover: getImageHover(item) });
+        parts.push({
+          node,
+          kind: "image",
+          rect: panelRect && intersect(node.getClientRect({ relativeTo: stage }), panelRect),
+          hover: getImageHover(item)
+        });
       }
     }
     const border = group.findOne<Konva.Shape>(".panel-border");
@@ -162,12 +183,14 @@ function drawPartsOneByOne<T>(
  * Draws each part of the page on its own. The stage must already be in export mode (page size, scale 1,
  * no selection handles).
  */
-export function renderPagePieces(stage: Konva.Stage, page: ProjectPage): HtmlPage {
+export function renderPagePieces(stage: Konva.Stage, page: ProjectPage, band?: PageBand): HtmlPage {
   const background = stage.findOne<Konva.Rect>(".canvas-bg");
-  const pieces = drawPartsOneByOne(stage, collectPageParts(stage, page), (part, rect) => ({
+  // With a band, the stage shows only that band (moved up by band.y), so the picture is taken that much higher.
+  const shiftY = band?.y ?? 0;
+  const pieces = drawPartsOneByOne(stage, collectPageParts(stage, page, band), (part, rect) => ({
     kind: part.kind,
     rect,
-    dataUrl: stage.toDataURL({ ...rect, pixelRatio: PIECE_PIXEL_RATIO, mimeType: "image/png" }),
+    dataUrl: stage.toDataURL({ ...rect, y: rect.y - shiftY, pixelRatio: PIECE_PIXEL_RATIO, mimeType: "image/png" }),
     hover: part.hover
   }));
 
@@ -191,11 +214,12 @@ const MEASURE_SIZE = 400;
  * (cut to the panel edge, without clear borders), so a big transparent picture does not cover the images below it.
  * The stage must already be in export mode.
  */
-export function measureImageHoverAreas(stage: Konva.Stage, page: ProjectPage): ImageHoverArea[] {
+export function measureImageHoverAreas(stage: Konva.Stage, page: ProjectPage, band?: PageBand): ImageHoverArea[] {
+  const shiftY = band?.y ?? 0;
   // All parts are hidden while measuring (not only the other images), so borders and text never count as the image.
-  return drawPartsOneByOne(stage, collectPageParts(stage, page), (part, rect) => {
+  return drawPartsOneByOne(stage, collectPageParts(stage, page, band), (part, rect) => {
     const scale = Math.min(1, MEASURE_SIZE / Math.max(rect.width, rect.height));
-    const canvas = stage.toCanvas({ ...rect, pixelRatio: scale });
+    const canvas = stage.toCanvas({ ...rect, y: rect.y - shiftY, pixelRatio: scale });
     const context = canvas.getContext("2d");
     if (!context || canvas.width === 0 || canvas.height === 0) {
       return null;
@@ -249,14 +273,17 @@ function renderPiece(piece: HtmlPiece, page: HtmlPage): string {
 /** A standalone web page: every page is a stack of separate pictures, and hovering an image shows its name. */
 export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): string {
   const title = escapeHtml(projectName);
+  // With webtoon chapters, the document shows one page or chapter at a time, picked in a button bar at the top.
+  const tabbed = pages.some((page) => page.chapter);
   const pageMarkup = pages
     .map((page, index) => {
       const name = escapeHtml(page.name || `Page ${index + 1}`);
       // A fixed base size (not tied to the window), so browser zoom (Ctrl + / Ctrl -) makes pages bigger and smaller.
-      // Portrait A4 comes out about 800 px wide, landscape about 1130 px.
-      const baseWidth = Math.round(950 * Math.sqrt(page.width / page.height));
+      // Portrait A4 comes out about 800 px wide, landscape about 1130 px. A chapter is a strip 800 px wide, like a webtoon app.
+      const baseWidth = page.chapter ? 800 : Math.round(950 * Math.sqrt(page.width / page.height));
       const sheetStyle = `aspect-ratio:${page.width} / ${page.height};width:${baseWidth}px;background:${escapeHtml(page.background)}`;
-      return `<section class="page">
+      const hidden = tabbed && index > 0 ? " hidden" : "";
+      return `<section class="page${page.chapter ? " chapter" : ""}" id="page-${index + 1}"${hidden}>
   <h2>${name}</h2>
   <div class="sheet" style="${sheetStyle}" role="img" aria-label="${name}">
     ${page.pieces.map((piece) => renderPiece(piece, page)).join("\n    ")}
@@ -285,16 +312,47 @@ export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): stri
     #tip { position: fixed; z-index: 10; display: none; max-width: 320px; padding: 4px 8px; border-radius: 6px; background: #111827; color: #fff; font-size: 13px; pointer-events: none; }
     #tip.missing { background: #ff00ff; color: #111; font-weight: 700; }
     #tip.temporary { background: #ffb000; color: #111; font-weight: 700; }
-    @media print { body { padding: 0; background: white; } .page { break-after: page; } .sheet { box-shadow: none; width: 100% !important; } #tip { display: none !important; } }
+    .sheet { max-width: 100%; }
+    .tabs { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px; margin: -2rem -2rem 1rem; padding: 10px 2rem; background: #f3f4f6ee; border-bottom: 1px solid #d1d5db; backdrop-filter: blur(6px); }
+    .tabs button { padding: 6px 12px; border: 1px solid #d1d5db; border-radius: 999px; background: #fff; color: #111827; font: inherit; font-size: 14px; cursor: pointer; }
+    .tabs button[aria-current="true"] { background: #111827; border-color: #111827; color: #fff; }
+    .tabs .tag { margin-left: 4px; padding: 0 6px; border-radius: 999px; background: #8b5cf6; color: #fff; font-size: 11px; }
+    .page.chapter .sheet { box-shadow: 0 0 0 1px #0001; }
+    @media print { body { padding: 0; background: white; } .tabs { display: none; } .page[hidden] { display: block; } .page { break-after: page; } .sheet { box-shadow: none; width: 100% !important; } #tip { display: none !important; } }
   </style>
 </head>
 <body>
+  ${
+    tabbed
+      ? `<nav class="tabs" aria-label="Pages and chapters">
+    ${pages
+      .map(
+        (page, index) =>
+          `<button type="button" data-page="${index + 1}"${index === 0 ? ' aria-current="true"' : ""}>${escapeHtml(page.name || `Page ${index + 1}`)}${
+            page.chapter ? ' <span class="tag">Chapter</span>' : ""
+          }</button>`
+      )
+      .join("\n    ")}
+  </nav>`
+      : ""
+  }
   <main>
     <h1>${title}</h1>
     ${pageMarkup}
   </main>
   <div id="tip"></div>
   <script>
+    // The button bar (projects with chapters) shows one page or chapter at a time.
+    document.querySelectorAll(".tabs button").forEach((button) => {
+      button.addEventListener("click", () => {
+        document.querySelectorAll(".tabs button").forEach((other) => other.removeAttribute("aria-current"));
+        button.setAttribute("aria-current", "true");
+        document.querySelectorAll("main .page").forEach((section) => {
+          section.hidden = section.id !== "page-" + button.dataset.page;
+        });
+        window.scrollTo(0, 0);
+      });
+    });
     // Hovering an image shows its name next to the mouse. Clear (transparent) parts of a picture
     // let the mouse through to the image below, like clicks in the editor.
     const tip = document.getElementById("tip");

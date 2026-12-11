@@ -195,23 +195,27 @@ server.registerTool(
   {
     title: "See a storyboard page",
     description:
-      "Returns a picture (PNG) of one page as it looks in OpenKoma, to see the layout and art. For another page than the open one, OpenKoma switches to it for a moment and back.",
+      "Returns a picture (PNG) of one page as it looks in OpenKoma, to see the layout and art. For another page than the open one, OpenKoma switches to it for a moment and back. A webtoon chapter (a long strip) comes in page-sized parts: the answer says how many there are, and `part` picks one.",
     inputSchema: {
       page: pageArg,
-      max_size: z.number().int().min(200).max(4000).optional().describe("Longest side of the picture in pixels (default 1600).")
+      max_size: z.number().int().min(200).max(4000).optional().describe("Longest side of the picture in pixels (default 1600)."),
+      part: z.number().int().min(1).optional().describe("Webtoon chapters only: which page-sized part to show (default 1).")
     },
     annotations: { readOnlyHint: true }
   },
-  ({ page, max_size }) =>
+  ({ page, max_size, part }) =>
     run(async () => {
-      const result = await askApp("page_picture", { page, maxSide: max_size ?? 1600 });
+      const result = await askApp("page_picture", { page, maxSide: max_size ?? 1600, part });
       const match = /^data:(image\/[a-z]+);base64,(.*)$/s.exec(result.dataUrl ?? "");
       if (!match) {
         throw new Error("OpenKoma sent no picture.");
       }
       return {
         content: [
-          { type: "text", text: `Page ${result.page.number}: ${result.page.name}` },
+          {
+            type: "text",
+            text: `Page ${result.page.number}: ${result.page.name}${result.parts > 1 ? ` (part ${result.part} of ${result.parts})` : ""}`
+          },
           { type: "image", mimeType: match[1], data: match[2] }
         ]
       };

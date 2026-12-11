@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { isChapter } from "../lib/chapter";
 import { useClaudeLinkStore } from "../lib/claudeLink";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "../lib/store";
 import NumberInput from "./NumberInput";
@@ -56,6 +57,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   const project = useEditorStore((state) => state.project);
   const claudeLinkStatus = useClaudeLinkStore((state) => state.status);
   const activePage = useEditorStore((state) => getActivePage(state.project));
+  const pageIsChapter = isChapter(activePage);
   const selection = useEditorStore((state) => state.selection);
   const manualPanelMode = useEditorStore((state) => state.manualPanelMode);
   const snapSizeTo16 = useEditorStore((state) => state.snapSizeTo16);
@@ -69,6 +71,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   const redo = useEditorStore((state) => state.redo);
   const setProjectName = useEditorStore((state) => state.setProjectName);
   const setCanvasPreset = useEditorStore((state) => state.setCanvasPreset);
+  const setPageIsChapter = useEditorStore((state) => state.setPageIsChapter);
   const setCanvasSize = useEditorStore((state) => state.setCanvasSize);
   const setAllPanelsStyle = useEditorStore((state) => state.setAllPanelsStyle);
   const splitGrid = useEditorStore((state) => state.splitGrid);
@@ -494,7 +497,26 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
             {activeCategory === "canvas" ? (
               <section className={groupClass}>
                 <p className={groupTitleClass}>Canvas Settings</p>
+                <label
+                  className="flex items-center gap-2 text-sm text-[var(--text-primary)]"
+                  title="A webtoon chapter is one long strip: panels stack downward and the height follows the content. Switching scales the page's content to the new width"
+                >
+                  <button
+                    type="button"
+                    className={`studio-switch ${pageIsChapter ? "is-dark" : ""}`}
+                    role="switch"
+                    aria-checked={pageIsChapter}
+                    onClick={() => setPageIsChapter(!pageIsChapter)}
+                  >
+                    <span className="studio-switch-thumb" />
+                  </button>
+                  Webtoon chapter
+                  <span className="text-xs text-[var(--text-secondary)]">
+                    {pageIsChapter ? "height follows the content (up to 30,000 px)" : "one long strip of stacked panels"}
+                  </span>
+                </label>
                 <div className="flex flex-wrap items-center gap-2">
+                  {pageIsChapter ? null : (
                   <select
                     className={`${selectClass} min-w-[96px]`}
                     value={activePage.canvas.preset ?? "custom"}
@@ -504,6 +526,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
                     <option value="A3">A3</option>
                     <option value="custom">Custom</option>
                   </select>
+                  )}
                   <form className="flex items-center gap-2" onSubmit={applyCanvasSize}>
                     <NumberInput
                       className={`${inputClass} w-24 px-2`}
@@ -512,9 +535,11 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
                     />
                     <span className="text-[var(--text-secondary)]">x</span>
                     <NumberInput
-                      className={`${inputClass} w-24 px-2`}
+                      className={`${inputClass} w-24 px-2 disabled:opacity-50`}
                       value={canvasHeight}
                       onChange={setCanvasHeight}
+                      disabled={pageIsChapter}
+                      title={pageIsChapter ? "A chapter's height follows its content" : undefined}
                     />
                     <button type="submit" className={primaryButtonClass}>
                       Apply Canvas
@@ -531,8 +556,11 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
                   <button className={primaryButtonClass} onClick={() => addDefaultPanel()}>
                     Add Panel
                   </button>
-                  <span className="text-xs text-[var(--text-secondary)]">Create a panel with the same size as the initial default panel</span>
+                  <span className="text-xs text-[var(--text-secondary)]">
+                    {pageIsChapter ? "Add a full-width panel below the lowest one" : "Create a panel with the same size as the initial default panel"}
+                  </span>
                 </div>
+                {pageIsChapter ? null : (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs text-[var(--text-secondary)]">Grid Split</span>
                   <NumberInput
@@ -556,6 +584,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
                     Split Canvas
                   </button>
                 </div>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     className={`${buttonClass} ${manualPanelMode ? "border-cyan-300/70 bg-cyan-500/25" : ""}`}

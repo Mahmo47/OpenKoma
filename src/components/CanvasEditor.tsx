@@ -39,7 +39,8 @@ import {
   MissingAssetsByPage
 } from "../lib/assetExport";
 import { HtmlPage, measureImageHoverAreas, renderHtmlDocument, renderPagePieces } from "../lib/htmlExport";
-import { setPagePictureProvider } from "../lib/claudeLink";
+import { getPageSlices, isChapter } from "../lib/chapter";
+import { PagePictureProvider, setPagePictureProvider } from "../lib/claudeLink";
 import { getActivePage, getLayoutPreview, saveExportFile, useEditorStore } from "../lib/store";
 import BubbleShape from "./BubbleShape";
 import ImageItemNode, { PanelImages } from "./ImageItemNode";
@@ -603,8 +604,17 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     transformer.getLayer()?.batchDraw();
   }, [selectedImageId, activePage]);
 
-  /** Puts the stage in export mode (page size, scale 1, no selection handles), runs `draw`, and restores everything. */
-  const withExportStage = async <T,>(exportWidth: number, exportHeight: number, draw: (stage: Konva.Stage) => T): Promise<T> => {
+  /**
+   * Puts the stage in export mode (page size, scale 1, no selection handles), runs `draw`, and restores everything.
+   * With `offsetY`, the stage shows the part of the page that starts there (`exportHeight` tall): long chapters are
+   * drawn in slices, because browsers cannot draw very tall pictures.
+   */
+  const withExportStage = async <T,>(
+    exportWidth: number,
+    exportHeight: number,
+    draw: (stage: Konva.Stage) => T,
+    offsetY = 0
+  ): Promise<T> => {
     const stage = stageRef.current;
     if (!stage) {
       throw new Error("Canvas has not been initialized");
@@ -616,6 +626,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     const prevWidth = stage.width();
     const prevHeight = stage.height();
     const prevScale = stage.scale();
+    const prevPosition = stage.position();
     const prevNodes = transformerRef.current ? [...transformerRef.current.nodes()] : [];
     const prevImageNodes = imageTransformerRef.current ? [...imageTransformerRef.current.nodes()] : [];
 
@@ -628,6 +639,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
       stage.width(exportWidth);
       stage.height(exportHeight);
       stage.scale({ x: 1, y: 1 });
+      stage.position({ x: 0, y: -offsetY });
       stage.batchDraw();
 
       return draw(stage);
@@ -635,6 +647,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
       stage.width(prevWidth);
       stage.height(prevHeight);
       stage.scale(prevScale);
+      stage.position(prevPosition);
 
       if (transformerRef.current) {
         transformerRef.current.nodes(prevNodes);
@@ -647,12 +660,12 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     }
   };
 
-  const captureStageDataUrl = (exportWidth: number, exportHeight: number) =>
-    withExportStage(exportWidth, exportHeight, (stage) => stage.toDataURL({ mimeType: "image/png", pixelRatio: 2 }));
+  const captureStageDataUrl = (exportWidth: number, exportHeight: number, offsetY = 0) =>
+    withExportStage(exportWidth, exportHeight, (stage) => stage.toDataURL({ mimeType: "image/png", pixelRatio: 2 }), offsetY);
 
   // Page pictures for Claude (through the Claude MCP link): like a PNG export, but scaled so the longest side is at most `maxSide`.
-  const capturePagePictureRef = useRef<(pageId: string, maxSide: number) => Promise<string>>();
-  capturePagePictureRef.current = async (pageId, maxSide) => {
+  const capturePagePictureRef = useRef<PagePictureProvider>();
+  capturePagePictureRef.current = async (pageId, maxSide, part) => {
     const page = useEditorStore.getState().project.pages.find((item) => item.id === pageId);
     if (!page) {
       throw new Error("That page no longer exists");
@@ -663,10 +676,18 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
         setActivePage(page.id);
         await waitForStageRefresh();
       }
-      const pixelRatio = Math.min(2, maxSide / Math.max(page.canvas.width, page.canvas.height));
-      return await withExportStage(page.canvas.width, page.canvas.height, (stage) =>
-        stage.toDataURL({ mimeType: "image/png", pixelRatio })
+      // A chapter is shown one page-sized part at a time.
+      const slices = getPageSlices(page);
+      const index = Math.max(0, Math.min(slices.length - 1, (part ?? 1) - 1));
+      const slice = slices[index];
+      const pixelRatio = Math.min(2, maxSide / Math.max(page.canvas.width, slice.height));
+      const dataUrl = await withExportStage(
+        page.canvas.width,
+        slice.height,
+        (stage) => stage.toDataURL({ mimeType: "image/png", pixelRatio }),
+        slice.y
       );
+      return { dataUrl, part: index + 1, parts: slices.length };
     } finally {
       if (useEditorStore.getState().project.activePageId !== originalPageId) {
         setActivePage(originalPageId);
@@ -676,7 +697,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   };
 
   useEffect(() => {
-    setPagePictureProvider((pageId, maxSide) => capturePagePictureRef.current!(pageId, maxSide));
+    setPagePictureProvider((pageId, maxSide, part) => capturePagePictureRef.current!(pageId, maxSide, part));
     return () => setPagePictureProvider(null);
   }, []);
 
@@ -694,10 +715,16 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
               setActivePage(page.id);
               await waitForStageRefresh();
             }
-            const dataUrl = await captureStageDataUrl(page.canvas.width, page.canvas.height);
-            const suffix = scope === "all" ? `_page_${String(index + 1).padStart(2, "0")}` : "";
-            const blob = await (await fetch(dataUrl)).blob();
-            saved = await saveExportFile(blob, formatFilename(`${project.name}${suffix}`, "png"));
+            // A chapter is saved as page-sized slices (_part_01, _part_02, ...), because browsers cannot draw very tall pictures.
+            const slices = getPageSlices(page);
+            for (let part = 0; part < slices.length; part += 1) {
+              const slice = slices[part];
+              const dataUrl = await captureStageDataUrl(page.canvas.width, slice.height, slice.y);
+              const pageSuffix = scope === "all" ? `_page_${String(index + 1).padStart(2, "0")}` : "";
+              const partSuffix = slices.length > 1 ? `_part_${String(part + 1).padStart(2, "0")}` : "";
+              const blob = await (await fetch(dataUrl)).blob();
+              saved = await saveExportFile(blob, formatFilename(`${project.name}${pageSuffix}${partSuffix}`, "png"));
+            }
           }
           setNotice(`${scope === "all" ? `Exported ${pages.length} PNG pages` : "PNG export complete"}${describeSaved(saved)}`);
         } catch (error) {
@@ -726,7 +753,18 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             }
             assetCount += collectAssetMarkers(page).length;
             temporaryCount += collectTemporaryImageNames(page).length;
-            renderedPages.push(await withExportStage(page.canvas.width, page.canvas.height, (stage) => renderPagePieces(stage, page)));
+            // A chapter is drawn band by band (browsers cannot draw very tall pictures), then put back together.
+            const slices = getPageSlices(page);
+            const bands: HtmlPage[] = [];
+            for (const slice of slices) {
+              const band = slices.length > 1 ? slice : undefined;
+              bands.push(await withExportStage(page.canvas.width, slice.height, (stage) => renderPagePieces(stage, page, band), slice.y));
+            }
+            renderedPages.push({
+              ...bands[0],
+              pieces: bands.flatMap((entry) => entry.pieces),
+              ...(isChapter(page) ? { chapter: true } : {})
+            });
           }
           const html = renderHtmlDocument(project.name, renderedPages);
           const saved = await saveExportFile(new Blob([html], { type: "text/html;charset=utf-8" }), formatFilename(project.name, "html"));
@@ -769,31 +807,47 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
               await waitForStageRefresh();
             }
 
-            // The page picture, plus where each image can be hovered (measured from its visible pixels).
-            const { dataUrl, hoverAreas } = await withExportStage(page.canvas.width, page.canvas.height, (stage) => ({
-              dataUrl: stage.toDataURL({ mimeType: "image/png", pixelRatio: 2 }),
-              hoverAreas: measureImageHoverAreas(stage, page)
-            }));
-            const orientation = getOrientation(page.canvas.width, page.canvas.height);
+            // A chapter becomes several PDF pages (page-sized slices); a normal page is one slice.
+            const pageNumber = project.pages.indexOf(page) + 1;
+            const slices = getPageSlices(page);
+            for (let part = 0; part < slices.length; part += 1) {
+              const slice = slices[part];
+              const band = slices.length > 1 ? slice : undefined;
+              // The picture, plus where each image can be hovered (measured from its visible pixels).
+              const { dataUrl, hoverAreas } = await withExportStage(
+                page.canvas.width,
+                slice.height,
+                (stage) => ({
+                  dataUrl: stage.toDataURL({ mimeType: "image/png", pixelRatio: 2 }),
+                  hoverAreas: measureImageHoverAreas(stage, page, band).map((area) => ({
+                    ...area,
+                    rect: { ...area.rect, y: area.rect.y - slice.y }
+                  }))
+                }),
+                slice.y
+              );
+              const orientation = getOrientation(page.canvas.width, slice.height);
 
-            if (!doc) {
-              doc = new jsPDF({
-                orientation,
-                unit: "px",
-                format: [page.canvas.width, page.canvas.height],
-                // No compression: jsPDF then stores form fields in a way PDF viewers ignore, which hides the asset tooltips.
-                // The page images are compressed PNGs anyway, so the file is barely larger.
-                compress: false
-              });
-            } else {
-              doc.addPage([page.canvas.width, page.canvas.height], orientation);
+              if (!doc) {
+                doc = new jsPDF({
+                  orientation,
+                  unit: "px",
+                  format: [page.canvas.width, slice.height],
+                  // No compression: jsPDF then stores form fields in a way PDF viewers ignore, which hides the asset tooltips.
+                  // The page images are compressed PNGs anyway, so the file is barely larger.
+                  compress: false
+                });
+              } else {
+                doc.addPage([page.canvas.width, slice.height], orientation);
+              }
+
+              doc.addImage(dataUrl, "PNG", 0, 0, page.canvas.width, slice.height, undefined, "FAST");
+
+              // Hovering an image shows its name (PDF tooltip). Field names must be unique, so slices count on.
+              addPdfImageTooltips(pdf, doc, hoverAreas, slices.length > 1 ? pageNumber * 1000 + part + 1 : pageNumber);
             }
 
-            doc.addImage(dataUrl, "PNG", 0, 0, page.canvas.width, page.canvas.height, undefined, "FAST");
-
-            // Hovering an image shows its name (PDF tooltip); the list at the end collects the missing assets.
-            const pageNumber = project.pages.indexOf(page) + 1;
-            addPdfImageTooltips(pdf, doc, hoverAreas, pageNumber);
+            // The list at the end collects the missing assets.
             const missing = collectAssetMarkers(page).map((marker) => marker.name);
             const temporary = collectTemporaryImageNames(page);
             if (missing.length > 0 || temporary.length > 0) {
@@ -802,7 +856,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
           }
 
           if (doc && missingAssets.length > 0) {
-            addMissingAssetsPages(doc, missingAssets, pages[0].canvas.width, pages[0].canvas.height);
+            addMissingAssetsPages(doc, missingAssets, pages[0].canvas.width, getPageSlices(pages[0])[0].height);
           }
 
           const saved = doc ? await saveExportFile(doc.output("blob"), filename) : { inFolder: false, where: "Downloads" };
@@ -916,9 +970,29 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     if (availableWidth <= 0 || availableHeight <= 0) {
       return;
     }
-    const next = Math.min(availableWidth / activePage.canvas.width, availableHeight / activePage.canvas.height);
+    // A chapter is a long strip: fit its width and scroll down.
+    const next = isChapter(activePage)
+      ? availableWidth / activePage.canvas.width
+      : Math.min(availableWidth / activePage.canvas.width, availableHeight / activePage.canvas.height);
     setZoom(clampZoom(Math.floor(next * 100) / 100));
-  }, [activePage.canvas.height, activePage.canvas.width]);
+  }, [activePage]);
+
+  // Browsers cannot draw canvases taller (or wider) than about 32,000 pixels. A long chapter on a sharp screen or zoomed
+  // in would go blank, so lower the drawing sharpness just enough to stay under that.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) {
+      return;
+    }
+    const longestSide = Math.max(activePage.canvas.width, activePage.canvas.height) * zoom;
+    const ratio = Math.min(window.devicePixelRatio || 1, 32000 / Math.max(1, longestSide));
+    stage.getLayers().forEach((layer) => {
+      if (Math.abs(layer.getCanvas().getPixelRatio() - ratio) > 0.001) {
+        layer.getCanvas().setPixelRatio(ratio);
+        layer.batchDraw();
+      }
+    });
+  }, [zoom, activePage.canvas.width, activePage.canvas.height, shownLayoutPreview]);
 
   // Fit the page into view on start and whenever the page size changes (before paint, so there is no zoom flicker).
   useLayoutEffect(() => {
