@@ -40,6 +40,7 @@ import {
   BubbleType,
   CanvasPreset,
   ClaudeSuggestion,
+  LayoutSuggestion,
   CropConfig,
   ImageItem,
   Panel,
@@ -52,10 +53,14 @@ import {
 
 import {
   acceptSuggestions as acceptSuggestionsInProject,
+  addLayoutSuggestion as addLayoutSuggestionToProject,
   addTextSuggestions as addTextSuggestionsToProject,
   clearDecidedSuggestions as clearDecidedSuggestionsInProject,
   getPendingSuggestions,
   rejectSuggestions as rejectSuggestionsInProject,
+  getLayoutPreview as getLayoutPreviewWith,
+  getSuggestions as getSuggestionsList,
+  LayoutSuggestionInput,
   sanitizeSuggestions,
   TextSuggestionInput
 } from "./suggestions";
@@ -112,9 +117,14 @@ type EditorStore = {
   notice?: string;
   /** The Claude suggestion selected in the list: its text box shows that option as a preview (never exported). */
   previewSuggestion?: { id: string; option: number };
+  /** Layout suggestions only: show the page as it is now instead of the suggested layout. */
+  previewShowBefore: boolean;
 
   setNotice: (notice?: string) => void;
   setPreviewSuggestion: (preview?: { id: string; option: number }) => void;
+  setPreviewShowBefore: (showBefore: boolean) => void;
+  /** Adds one layout suggestion from Claude (one undo step). */
+  addLayoutSuggestion: (input: LayoutSuggestionInput) => LayoutSuggestion | undefined;
   /** Adds Claude's text suggestions (one undo step). Returns the ones that were added. */
   addTextSuggestions: (inputs: TextSuggestionInput[]) => ClaudeSuggestion[];
   acceptSuggestion: (id: string, option: number) => void;
@@ -2050,6 +2060,11 @@ function normalizeCropToRatio(
   };
 }
 
+/** How a layout suggestion would change its page (for the canvas preview). */
+export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion) {
+  return getLayoutPreviewWith(project, suggestion, replacePanel);
+}
+
 function replacePanel(panels: Panel[], id: string, patch: Partial<Panel>): Panel[] {
   return panels.map((panel) => {
     if (panel.id !== id) {
@@ -2562,6 +2577,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     savingProject: false
   },
   notice: undefined,
+  previewShowBefore: false,
 
   setNotice: (notice) => {
     set((state) => ({
@@ -2575,7 +2591,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
 
   setPreviewSuggestion: (preview) => {
-    set({ previewSuggestion: preview });
+    set({ previewSuggestion: preview, previewShowBefore: false });
+  },
+
+  setPreviewShowBefore: (showBefore) => {
+    set({ previewShowBefore: showBefore });
+  },
+
+  addLayoutSuggestion: (input) => {
+    let added: LayoutSuggestion | undefined;
+    set((state) => {
+      const result = addLayoutSuggestionToProject(state.project, input);
+      added = result.added;
+      return withHistory(state, result.project, "Claude suggested a layout change") ?? state;
+    });
+    return added;
   },
 
   addTextSuggestions: (inputs) => {
@@ -2594,12 +2624,14 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   acceptSuggestion: (id, option) => {
     set((state) => {
-      const result = acceptSuggestionsInProject(state.project, [{ id, option }]);
+      const result = acceptSuggestionsInProject(state.project, [{ id, option }], replacePanel);
       if (result.count === 0) {
         return state;
       }
-      const historyState = withHistory(state, result.project, "Accepted Claude's text");
-      return historyState ? { ...historyState, previewSuggestion: undefined } : state;
+      const isLayout = getSuggestionsList(state.project).find((entry) => entry.id === id)?.kind === "layout";
+      const project = result.newPageId ? { ...result.project, activePageId: result.newPageId } : result.project;
+      const historyState = withHistory(state, project, isLayout ? "Accepted Claude's layout" : "Accepted Claude's text");
+      return historyState ? { ...historyState, previewSuggestion: undefined, selection: undefined } : state;
     });
   },
 
@@ -2609,19 +2641,19 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         id: suggestion.id,
         option: state.previewSuggestion?.id === suggestion.id ? state.previewSuggestion.option : 0
       }));
-      const result = acceptSuggestionsInProject(state.project, choices);
+      const result = acceptSuggestionsInProject(state.project, choices, replacePanel);
       if (result.count === 0) {
         return state;
       }
-      const message = `Accepted ${result.count === 1 ? "Claude's text" : `${result.count} of Claude's texts`}`;
+      const message = `Accepted ${result.count === 1 ? "Claude's suggestion" : `${result.count} of Claude's suggestions`}`;
       const historyState = withHistory(state, result.project, message);
-      return historyState ? { ...historyState, previewSuggestion: undefined } : state;
+      return historyState ? { ...historyState, previewSuggestion: undefined, selection: undefined } : state;
     });
   },
 
   rejectSuggestion: (id) => {
     set((state) => {
-      const historyState = withHistory(state, rejectSuggestionsInProject(state.project, [id]), "Rejected Claude's text");
+      const historyState = withHistory(state, rejectSuggestionsInProject(state.project, [id]), "Rejected Claude's suggestion");
       if (!historyState) {
         return state;
       }

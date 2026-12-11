@@ -40,7 +40,7 @@ import {
 } from "../lib/assetExport";
 import { HtmlPage, measureImageHoverAreas, renderHtmlDocument, renderPagePieces } from "../lib/htmlExport";
 import { setPagePictureProvider } from "../lib/claudeLink";
-import { getActivePage, saveExportFile, useEditorStore } from "../lib/store";
+import { getActivePage, getLayoutPreview, saveExportFile, useEditorStore } from "../lib/store";
 import BubbleShape from "./BubbleShape";
 import ImageItemNode, { PanelImages } from "./ImageItemNode";
 
@@ -362,6 +362,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   const selection = useEditorStore((state) => state.selection);
   const suggestions = useEditorStore((state) => state.project.suggestions);
   const previewSuggestion = useEditorStore((state) => state.previewSuggestion);
+  const previewShowBefore = useEditorStore((state) => state.previewShowBefore);
   const manualPanelMode = useEditorStore((state) => state.manualPanelMode);
   const snapSizeTo16 = useEditorStore((state) => state.snapSizeTo16);
 
@@ -384,18 +385,34 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   const [zoom, setZoom] = useState(0.27);
 
   const pendingSuggestionBubbleIds = useMemo(
-    () => new Set((suggestions ?? []).filter((entry) => entry.status === "pending").map((entry) => entry.bubbleId)),
+    () =>
+      new Set(
+        (suggestions ?? []).flatMap((entry) => (entry.kind === "text" && entry.status === "pending" ? [entry.bubbleId] : []))
+      ),
     [suggestions]
   );
   const previewedSuggestion = useMemo(() => {
     const suggestion = previewSuggestion && suggestions?.find((entry) => entry.id === previewSuggestion.id && entry.status === "pending");
-    return suggestion ? { bubbleId: suggestion.bubbleId, text: suggestion.options[previewSuggestion.option] ?? suggestion.options[0] } : undefined;
+    return previewSuggestion && suggestion?.kind === "text"
+      ? { bubbleId: suggestion.bubbleId, text: suggestion.options[previewSuggestion.option] ?? suggestion.options[0] }
+      : undefined;
   }, [previewSuggestion, suggestions]);
+  // A selected layout suggestion shows its page as it would look after accepting (read-only, never exported).
+  const layoutPreview = useMemo(() => {
+    const suggestion = previewSuggestion && suggestions?.find((entry) => entry.id === previewSuggestion.id && entry.status === "pending");
+    if (suggestion?.kind !== "layout" || previewShowBefore) {
+      return undefined;
+    }
+    const onThisPage = suggestion.newPage ? suggestion.newPage.afterPageId === activePage.id : suggestion.pageId === activePage.id;
+    return onThisPage ? getLayoutPreview(project, suggestion) ?? undefined : undefined;
+  }, [previewSuggestion, previewShowBefore, suggestions, project, activePage.id]);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   /** True while the page is fitted to the view; then resizing the view refits it. */
   const autoFitRef = useRef(true);
   const zoomAnchorRef = useRef<{ pointerX: number; pointerY: number; contentX: number; contentY: number; ratio: number } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
+  const shownLayoutPreview = isExporting ? undefined : layoutPreview;
+  const renderPage = shownLayoutPreview?.page ?? activePage;
 
   const [draftRect, setDraftRect] = useState<DraftRect | null>(null);
   const [draftStart, setDraftStart] = useState<{ x: number; y: number } | null>(null);
@@ -1108,10 +1125,10 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
               onMouseUp={handleMouseUp}
               className="bg-slate-200"
             >
-              <Layer>
+              <Layer listening={!shownLayoutPreview}>
                 <Rect name="canvas-bg" x={0} y={0} width={activePage.canvas.width} height={activePage.canvas.height} fill="#f8fafc" />
 
-                {activePage.panels.map((panel) => {
+                {renderPage.panels.map((panel) => {
                   const selected = !isExporting && selection?.kind === "panel" && selection.id === panel.id;
                   const emphasized = selected || dragOverPanelId === panel.id;
                   const draftedPanel =
@@ -1200,12 +1217,12 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                   );
                 })}
 
-                {activePage.images.map((item) => (
+                {renderPage.images.map((item) => (
                   // Images on the page: above panels, below text.
                   <ImageItemNode key={item.id} item={item} {...getImageNodeProps(item)} />
                 ))}
 
-                {activePage.bubbles.map((storedBubble) => {
+                {renderPage.bubbles.map((storedBubble) => {
                   const bubble =
                     tailDraft?.bubbleId === storedBubble.id && storedBubble.tail
                       ? { ...storedBubble, tail: { ...storedBubble.tail, x: tailDraft.x, y: tailDraft.y } }
@@ -1400,6 +1417,34 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                   }}
                 />
               </Layer>
+              {shownLayoutPreview ? (
+                // Marks for the previewed layout suggestion: new items violet, changed items light violet, removed items red.
+                <Layer listening={false}>
+                  {shownLayoutPreview.removed.map((box, index) => (
+                    <Rect
+                      key={`removed-${index}`}
+                      {...box}
+                      fill="rgba(239,68,68,0.18)"
+                      stroke="#ef4444"
+                      strokeWidth={3 / zoom}
+                      dash={[10 / zoom, 6 / zoom]}
+                    />
+                  ))}
+                  {shownLayoutPreview.changed.map((box, index) => (
+                    <Rect key={`changed-${index}`} {...box} stroke="#a78bfa" strokeWidth={3 / zoom} dash={[4 / zoom, 4 / zoom]} />
+                  ))}
+                  {shownLayoutPreview.added.map((box, index) => (
+                    <Rect
+                      key={`added-${index}`}
+                      {...box}
+                      fill="rgba(139,92,246,0.08)"
+                      stroke="#8b5cf6"
+                      strokeWidth={4 / zoom}
+                      dash={[12 / zoom, 6 / zoom]}
+                    />
+                  ))}
+                </Layer>
+              ) : null}
             </Stage>
           </div>
         </div>

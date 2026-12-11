@@ -227,24 +227,6 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
 
-### Claude MCP
-
-A link between Claude and the open OpenKoma app, so Claude can review storyboards and suggest better story, dialogue, and layout. Claude's changes come in as suggestions that you accept or reject.
-
-- **How to use:** Claude Code starts a small local program (the MCP server) on its own, using the repo's `.mcp.json`. The open OpenKoma tab connects to it by itself. Then you ask Claude in the terminal, for example "make the dialogue on page 3 funnier".
-- **What Claude can do:** list pages, read panels and text boxes, see a page as a picture, and suggest changes to everything: text, text boxes, panels, images, and missing-asset placeholders for art that is still needed. Claude cannot draw art.
-- **Suggestions:** a "Claude suggestions" list in a side panel, with Accept / Reject per item and Accept all. Each suggestion has a short reason and the page it belongs to. The changed item is highlighted on the canvas, and it is shown as a preview while the suggestion is selected. Accepting is one undo step.
-- **App closed:** Claude's tools answer "open OpenKoma in Chrome first". Claude does not read or change files on disk.
-- **Exports:** PNG, PDF, and HTML always ignore pending suggestions.
-- **Saving:** pending suggestions are saved in `project.json`, so you can review them another day. Old project files open with an empty list.
-- **Stages** (each one built and tested before the next):
-  1. Read: Claude lists pages, reads all text, and sees pages as pictures. (built)
-  2. Text suggestions: rewrite text in existing text boxes, with the suggestions panel. (built)
-  3. Layout suggestions: add, move, resize, or remove panels, text boxes, and images, and add missing-asset placeholders.
-- **Defaults picked:** the server code lives in `mcp/` in this repo. It only listens on this computer (localhost), and nothing goes online. If several OpenKoma tabs are open, the last one to connect is used. It works with both `npm run dev` and the built version.
-- **Not included:** Claude making images, Claude editing the game repo, changes without your approval.
-- **How to test:** open a project, then ask Claude to describe page 1 (stage 1). Ask for funnier dialogue and accept one suggestion and reject another (stage 2). Ask Claude to add a panel with a missing-asset placeholder (stage 3). Reload the browser and check that pending suggestions are still there, and that undo works after Accept.
-
 ## Untested features
 
 New features that still need a test by hand. A feature leaves this list once it has been tried and works; it then moves to "Roadmap > Done" and gets described under "Features".
@@ -254,3 +236,4 @@ New features that still need a test by hand. A feature leaves this list once it 
 - **Temporary images:** mark an image as Temporary in the Image inspector and check the TEMP badge, the amber hover text in HTML and PDF exports, the "Temporary images (to replace)" list on the PDF's last page, and that Replace... removes the mark
 - **Copy and paste images:** Ctrl+C / Ctrl+V and Ctrl+D on an image or missing asset (also from inside a panel, and onto another page). The copy keeps its name, size, turn, and Temporary mark, and lands on the page a little offset. The Move Into / Move Out of Panel button now sits at the top of the Image inspector
 - **Claude MCP, stage 2 (text suggestions):** ask Claude for better dialogue on a page. Check that the suggestions show up in the new **Claude** tab of the left sidebar (Pages / Folder / Claude, with a violet count), that the text boxes get a violet dashed outline, and that clicking a suggestion jumps to its page and previews the new text on the canvas. Try Accept (pick option 2 when there are several), Reject, Accept all, and Ctrl+Z after Accept (the suggestion comes back). Change a text box yourself and check the "Outdated" tag. Save, reopen, and check the suggestions are still there, and that exports show no outlines. Also: with two OpenKoma tabs open, the older tab's Claude dot turns amber and takes the link back when you click into it. Tested with a test script and a test browser; not tested yet: saving and reopening a real project folder, and inside a real Claude Code session
+- **Claude MCP, stage 3 (layout suggestions):** ask Claude to rework a page's layout (for example "give the discovery more room") or to add a page. The suggestion shows in the Claude tab as a list of changes. Click it: the canvas shows the page as it would look after, with new items in violet, changed items in light violet, and removed items in red. Flip Before / After, then Accept (one undo step, Ctrl+Z brings it back) or Reject. A new-page suggestion adds the page after the right page and opens it. Check that Claude cannot remove your real art or a panel that holds it (it can only move or resize them), that changing the page afterwards shows "Outdated", and that exports never show the preview. Tested with a test script and a test browser; not tested yet: saving and reopening a real project folder, and inside a real Claude Code session

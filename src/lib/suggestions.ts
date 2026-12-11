@@ -1,9 +1,26 @@
 import { v4 as uuidv4 } from "uuid";
-import type { Bubble, ClaudeSuggestion, Project, ProjectPage } from "../types";
+import type {
+  Bubble,
+  BubbleType,
+  ClaudeSuggestion,
+  ImageItem,
+  LayoutBox,
+  LayoutChange,
+  LayoutSuggestion,
+  Panel,
+  Project,
+  ProjectPage,
+  TextSuggestion
+} from "../types";
+import { createBubble, createPanel, createProjectPage } from "./project";
+import { createPlaceholderImage } from "./placeholderImage";
 
-/** Claude's text suggestions: pure helpers used by the store and the Claude link. */
+/** Claude's suggestions (text and layout): pure helpers used by the store, the canvas, and the Claude link. */
 
 export const MAX_SUGGESTION_OPTIONS = 3;
+
+/** Applies a size or position patch to a panel the way the editor does (fill images keep covering it). */
+export type PanelPatcher = (panels: Panel[], id: string, patch: Partial<Panel>) => Panel[];
 
 /** A text suggestion as Claude sends it: which text box, and the new text(s). */
 export type TextSuggestionInput = {
@@ -13,6 +30,8 @@ export type TextSuggestionInput = {
   reason: string;
   label?: string;
 };
+
+export type LayoutSuggestionInput = Pick<LayoutSuggestion, "pageId" | "newPage" | "changes" | "reason" | "label">;
 
 export function getSuggestions(project: Project): ClaudeSuggestion[] {
   return project.suggestions ?? [];
@@ -24,7 +43,7 @@ export function getPendingSuggestions(project: Project): ClaudeSuggestion[] {
 
 export function findSuggestionTarget(
   project: Project,
-  suggestion: Pick<ClaudeSuggestion, "pageId" | "bubbleId">
+  suggestion: Pick<TextSuggestion, "pageId" | "bubbleId">
 ): { page: ProjectPage; pageIndex: number; bubble: Bubble; bubbleIndex: number } | null {
   const pageIndex = project.pages.findIndex((page) => page.id === suggestion.pageId);
   if (pageIndex < 0) {
@@ -38,19 +57,71 @@ export function findSuggestionTarget(
   return { page, pageIndex, bubble: page.bubbles[bubbleIndex], bubbleIndex };
 }
 
-/** "ok", "outdated" (the text was changed after Claude suggested), or "gone" (the text box or page was deleted). */
+/** The page a suggestion is about: the page it changes, or for a new page the page it goes after. */
+export function getSuggestionPageIndex(project: Project, suggestion: ClaudeSuggestion): number {
+  const pageId = suggestion.kind === "text" ? suggestion.pageId : suggestion.pageId ?? suggestion.newPage?.afterPageId;
+  return project.pages.findIndex((page) => page.id === pageId);
+}
+
+const sameNumber = (a: number, b: number) => Math.abs(a - b) < 0.5;
+const sameBox = (a: LayoutBox, b: LayoutBox) =>
+  sameNumber(a.x, b.x) && sameNumber(a.y, b.y) && sameNumber(a.width, b.width) && sameNumber(a.height, b.height);
+
+function findImage(page: ProjectPage, imageId: string, panelId?: string): ImageItem | undefined {
+  const list = panelId ? page.panels.find((panel) => panel.id === panelId)?.images : page.images;
+  return list?.find((item) => item.id === imageId);
+}
+
+/** Whether an existing item a change is about still looks like it did when Claude suggested the change. */
+function isChangeCurrent(page: ProjectPage, change: LayoutChange, newPanelIds: Set<string>): boolean {
+  switch (change.op) {
+    case "update_panel":
+    case "remove_panel": {
+      const panel = page.panels.find((entry) => entry.id === change.panelId);
+      return Boolean(panel && sameBox(panel, change.before) && sameNumber(panel.rotation, change.before.rotation));
+    }
+    case "update_text":
+    case "remove_text": {
+      const bubble = page.bubbles.find((entry) => entry.id === change.bubbleId);
+      return Boolean(bubble && sameBox(bubble, change.before) && bubble.text === change.before.text);
+    }
+    case "update_image":
+    case "remove_placeholder": {
+      const item = findImage(page, change.imageId, change.panelId);
+      return Boolean(item && sameBox(item, change.before));
+    }
+    case "add_placeholder":
+      // Into an existing panel: it must still be there (new panels come with the suggestion).
+      return !change.panelId || newPanelIds.has(change.panelId) || page.panels.some((panel) => panel.id === change.panelId);
+    default:
+      return true;
+  }
+}
+
+/** "ok", "outdated" (the user changed things since Claude suggested), or "gone" (the text box or page was deleted). */
 export function getSuggestionState(project: Project, suggestion: ClaudeSuggestion): "ok" | "outdated" | "gone" {
-  const target = findSuggestionTarget(project, suggestion);
-  if (!target) {
+  if (suggestion.kind === "text") {
+    const target = findSuggestionTarget(project, suggestion);
+    if (!target) {
+      return "gone";
+    }
+    return target.bubble.text === suggestion.oldText ? "ok" : "outdated";
+  }
+  if (suggestion.newPage) {
+    return "ok";
+  }
+  const page = project.pages.find((entry) => entry.id === suggestion.pageId);
+  if (!page) {
     return "gone";
   }
-  return target.bubble.text === suggestion.oldText ? "ok" : "outdated";
+  const newPanelIds = new Set(suggestion.changes.flatMap((change) => (change.op === "add_panel" ? [change.panelId] : [])));
+  return suggestion.changes.every((change) => isChangeCurrent(page, change, newPanelIds)) ? "ok" : "outdated";
 }
 
 /** Adds suggestions. A new pending suggestion for a text box replaces the older pending one for it. */
-export function addTextSuggestions(project: Project, inputs: TextSuggestionInput[]): { project: Project; added: ClaudeSuggestion[] } {
+export function addTextSuggestions(project: Project, inputs: TextSuggestionInput[]): { project: Project; added: TextSuggestion[] } {
   const createdAt = new Date().toISOString();
-  const added: ClaudeSuggestion[] = [];
+  const added: TextSuggestion[] = [];
   for (const input of inputs) {
     const target = findSuggestionTarget(project, input);
     if (!target) {
@@ -78,36 +149,297 @@ export function addTextSuggestions(project: Project, inputs: TextSuggestionInput
   }
   const replaced = new Set(added.map((suggestion) => suggestion.bubbleId));
   const kept = getSuggestions(project).filter(
-    (suggestion) => !(suggestion.status === "pending" && replaced.has(suggestion.bubbleId))
+    (suggestion) => !(suggestion.kind === "text" && suggestion.status === "pending" && replaced.has(suggestion.bubbleId))
   );
   return { project: { ...project, suggestions: [...kept, ...added] }, added };
 }
 
-/** Accepts suggestions: puts the chosen text into each text box and marks them accepted. Gone ones are skipped. */
-export function acceptSuggestions(project: Project, choices: { id: string; option: number }[]): { project: Project; count: number } {
+export function addLayoutSuggestion(project: Project, input: LayoutSuggestionInput): { project: Project; added: LayoutSuggestion } {
+  const added: LayoutSuggestion = {
+    id: uuidv4(),
+    kind: "layout",
+    ...(input.pageId ? { pageId: input.pageId } : {}),
+    ...(input.newPage ? { newPage: input.newPage } : {}),
+    changes: input.changes,
+    reason: input.reason.trim(),
+    ...(input.label?.trim() ? { label: input.label.trim() } : {}),
+    status: "pending",
+    createdAt: new Date().toISOString()
+  };
+  return { project: { ...project, suggestions: [...getSuggestions(project), added] }, added };
+}
+
+const placeholderImages = new Map<string, ReturnType<typeof createPlaceholderImage>>();
+
+/** Placeholder pictures are rebuilt for every preview, so keep them (they only depend on name and shape). */
+function placeholderImage(name: string, width: number, height: number) {
+  const ratio = Math.round((width / Math.max(1, height)) * 100) / 100;
+  const key = `${name}\u0000${ratio}`;
+  let image = placeholderImages.get(key);
+  if (!image) {
+    image = createPlaceholderImage(name, ratio);
+    placeholderImages.set(key, image);
+  }
+  return image;
+}
+
+function newPlaceholderItem(change: Extract<LayoutChange, { op: "add_placeholder" }>): ImageItem {
+  return {
+    id: change.imageId,
+    name: change.name,
+    image: placeholderImage(change.name, change.width, change.height),
+    x: change.x,
+    y: change.y,
+    width: Math.max(1, change.width),
+    height: Math.max(1, change.height),
+    rotation: 0,
+    flipX: false,
+    flipY: false,
+    opacity: 1
+  };
+}
+
+function updateImageList(page: ProjectPage, panelId: string | undefined, update: (images: ImageItem[]) => ImageItem[]): ProjectPage {
+  if (!panelId) {
+    return { ...page, images: update(page.images) };
+  }
+  return { ...page, panels: page.panels.map((panel) => (panel.id === panelId ? { ...panel, images: update(panel.images) } : panel)) };
+}
+
+/** Applies a layout suggestion's changes to a page. Changes whose item is gone are skipped. */
+export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], patchPanel: PanelPatcher): ProjectPage {
+  let next = page;
+  for (const change of changes) {
+    switch (change.op) {
+      case "add_panel":
+        if (!next.panels.some((panel) => panel.id === change.panelId)) {
+          next = {
+            ...next,
+            panels: [
+              ...next.panels,
+              createPanel({ id: change.panelId, x: change.x, y: change.y, width: change.width, height: change.height, rotation: change.rotation })
+            ]
+          };
+        }
+        break;
+      case "update_panel":
+        if (next.panels.some((panel) => panel.id === change.panelId)) {
+          next = { ...next, panels: patchPanel(next.panels, change.panelId, change.patch) };
+        }
+        break;
+      case "remove_panel":
+        next = { ...next, panels: next.panels.filter((panel) => panel.id !== change.panelId || panel.images.some((item) => !item.image.placeholder)) };
+        break;
+      case "add_text":
+        if (!next.bubbles.some((bubble) => bubble.id === change.bubbleId)) {
+          const bubble = createBubble(change.shape, {
+            id: change.bubbleId,
+            x: change.x,
+            y: change.y,
+            width: change.width,
+            height: change.height,
+            text: change.text
+          });
+          next = {
+            ...next,
+            bubbles: [...next.bubbles, change.tail ? { ...bubble, tail: { x: change.tail.x, y: change.tail.y, width: 60 } } : bubble]
+          };
+        }
+        break;
+      case "update_text":
+        next = {
+          ...next,
+          bubbles: next.bubbles.map((bubble) =>
+            bubble.id === change.bubbleId
+              ? {
+                  ...bubble,
+                  ...change.patch,
+                  width: Math.max(30, change.patch.width ?? bubble.width),
+                  height: Math.max(30, change.patch.height ?? bubble.height)
+                }
+              : bubble
+          )
+        };
+        break;
+      case "remove_text":
+        next = { ...next, bubbles: next.bubbles.filter((bubble) => bubble.id !== change.bubbleId) };
+        break;
+      case "add_placeholder":
+        if (change.panelId && !next.panels.some((panel) => panel.id === change.panelId)) {
+          break;
+        }
+        if (!findImage(next, change.imageId, change.panelId)) {
+          next = updateImageList(next, change.panelId, (images) => [...images, newPlaceholderItem(change)]);
+        }
+        break;
+      case "update_image":
+        next = updateImageList(next, change.panelId, (images) =>
+          images.map((item) =>
+            item.id === change.imageId
+              ? {
+                  ...item,
+                  ...change.patch,
+                  width: Math.max(1, change.patch.width ?? item.width),
+                  height: Math.max(1, change.patch.height ?? item.height),
+                  // Moving or resizing an image turns off "fill panel", like in the editor.
+                  fill: change.patch.x !== undefined || change.patch.y !== undefined || change.patch.width !== undefined || change.patch.height !== undefined
+                    ? undefined
+                    : item.fill
+                }
+              : item
+          )
+        );
+        break;
+      case "remove_placeholder":
+        next = updateImageList(next, change.panelId, (images) =>
+          images.filter((item) => item.id !== change.imageId || !item.image.placeholder)
+        );
+        break;
+    }
+  }
+  return next;
+}
+
+/** A page box for an image: images inside a panel are in the panel's coordinates (rotation is ignored). */
+function imagePageBox(page: ProjectPage, imageId: string, panelId?: string): LayoutBox | null {
+  const item = findImage(page, imageId, panelId);
+  if (!item) {
+    return null;
+  }
+  const panel = panelId ? page.panels.find((entry) => entry.id === panelId) : undefined;
+  return { x: item.x + (panel?.x ?? 0), y: item.y + (panel?.y ?? 0), width: item.width, height: item.height };
+}
+
+export type LayoutPreview = {
+  /** The page as it would look after accepting. */
+  page: ProjectPage;
+  /** New or changed items, as page boxes on the "after" page. */
+  added: LayoutBox[];
+  changed: LayoutBox[];
+  /** Items that would be removed, as page boxes on the current page. */
+  removed: LayoutBox[];
+};
+
+/** The base page a layout suggestion applies to: the existing page, or a new empty page. */
+function getLayoutBasePage(project: Project, suggestion: LayoutSuggestion): ProjectPage | null {
+  if (suggestion.newPage) {
+    const after = project.pages.find((page) => page.id === suggestion.newPage?.afterPageId) ?? project.pages[project.pages.length - 1];
+    return createProjectPage({
+      id: suggestion.newPage.pageId,
+      name: suggestion.newPage.name,
+      canvas: { ...after.canvas },
+      withDefaultPanel: false
+    });
+  }
+  return project.pages.find((page) => page.id === suggestion.pageId) ?? null;
+}
+
+export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion, patchPanel: PanelPatcher): LayoutPreview | null {
+  const base = getLayoutBasePage(project, suggestion);
+  if (!base) {
+    return null;
+  }
+  const page = applyLayoutChanges(base, suggestion.changes, patchPanel);
+  const added: LayoutBox[] = [];
+  const changed: LayoutBox[] = [];
+  const removed: LayoutBox[] = [];
+  const push = (list: LayoutBox[], box: LayoutBox | null | undefined) => {
+    if (box) {
+      list.push({ x: box.x, y: box.y, width: box.width, height: box.height });
+    }
+  };
+  for (const change of suggestion.changes) {
+    switch (change.op) {
+      case "add_panel":
+        push(added, page.panels.find((panel) => panel.id === change.panelId));
+        break;
+      case "update_panel":
+        push(changed, page.panels.find((panel) => panel.id === change.panelId));
+        break;
+      case "remove_panel":
+        if (!page.panels.some((panel) => panel.id === change.panelId)) {
+          push(removed, base.panels.find((panel) => panel.id === change.panelId));
+        }
+        break;
+      case "add_text":
+        push(added, page.bubbles.find((bubble) => bubble.id === change.bubbleId));
+        break;
+      case "update_text":
+        push(changed, page.bubbles.find((bubble) => bubble.id === change.bubbleId));
+        break;
+      case "remove_text":
+        push(removed, base.bubbles.find((bubble) => bubble.id === change.bubbleId));
+        break;
+      case "add_placeholder":
+        push(added, imagePageBox(page, change.imageId, change.panelId));
+        break;
+      case "update_image":
+        push(changed, imagePageBox(page, change.imageId, change.panelId));
+        break;
+      case "remove_placeholder":
+        if (!findImage(page, change.imageId, change.panelId)) {
+          push(removed, imagePageBox(base, change.imageId, change.panelId));
+        }
+        break;
+    }
+  }
+  return { page, added, changed, removed };
+}
+
+/** Accepts suggestions. Text: puts the chosen text into the text box. Layout: applies the changes (or adds the page). */
+export function acceptSuggestions(
+  project: Project,
+  choices: { id: string; option: number }[],
+  patchPanel: PanelPatcher
+): { project: Project; count: number; newPageId?: string } {
   const byId = new Map(choices.map((choice) => [choice.id, choice.option]));
-  let pages = project.pages;
+  let next = project;
   let count = 0;
-  const suggestions = getSuggestions(project).map((suggestion) => {
+  let newPageId: string | undefined;
+  const suggestions = getSuggestions(project).map((suggestion): ClaudeSuggestion => {
     const option = byId.get(suggestion.id);
     if (option === undefined || suggestion.status !== "pending") {
       return suggestion;
     }
-    const target = findSuggestionTarget({ ...project, pages }, suggestion);
-    if (!target) {
+    if (suggestion.kind === "text") {
+      const target = findSuggestionTarget(next, suggestion);
+      if (!target) {
+        return suggestion;
+      }
+      const chosen = Math.max(0, Math.min(option, suggestion.options.length - 1));
+      const text = suggestion.options[chosen];
+      next = {
+        ...next,
+        pages: next.pages.map((page, pageIndex) =>
+          pageIndex !== target.pageIndex
+            ? page
+            : { ...page, bubbles: page.bubbles.map((bubble) => (bubble.id === suggestion.bubbleId ? { ...bubble, text } : bubble)) }
+        )
+      };
+      count += 1;
+      return { ...suggestion, status: "accepted", chosen };
+    }
+
+    const base = getLayoutBasePage(next, suggestion);
+    if (!base) {
       return suggestion;
     }
-    const chosen = Math.max(0, Math.min(option, suggestion.options.length - 1));
-    const text = suggestion.options[chosen];
-    pages = pages.map((page, pageIndex) =>
-      pageIndex !== target.pageIndex
-        ? page
-        : { ...page, bubbles: page.bubbles.map((bubble) => (bubble.id === suggestion.bubbleId ? { ...bubble, text } : bubble)) }
-    );
+    const page = applyLayoutChanges(base, suggestion.changes, patchPanel);
+    if (suggestion.newPage) {
+      if (next.pages.some((entry) => entry.id === page.id)) {
+        return suggestion;
+      }
+      const afterIndex = next.pages.findIndex((entry) => entry.id === suggestion.newPage?.afterPageId);
+      const insertAt = afterIndex < 0 ? next.pages.length : afterIndex + 1;
+      next = { ...next, pages: [...next.pages.slice(0, insertAt), page, ...next.pages.slice(insertAt)] };
+      newPageId = page.id;
+    } else {
+      next = { ...next, pages: next.pages.map((entry) => (entry.id === page.id ? page : entry)) };
+    }
     count += 1;
-    return { ...suggestion, status: "accepted" as const, chosen };
+    return { ...suggestion, status: "accepted" };
   });
-  return { project: { ...project, pages, suggestions }, count };
+  return { project: { ...next, suggestions }, count, newPageId };
 }
 
 export function rejectSuggestions(project: Project, ids: string[]): Project {
@@ -125,6 +457,90 @@ export function clearDecidedSuggestions(project: Project): Project {
   return { ...project, suggestions: getPendingSuggestions(project) };
 }
 
+/** Short lines that describe a layout suggestion's changes, for the list. */
+export function describeLayoutChanges(project: Project, suggestion: LayoutSuggestion): string[] {
+  const page = project.pages.find((entry) => entry.id === suggestion.pageId);
+  const panelName = (id?: string) => {
+    if (!id) {
+      return "the page";
+    }
+    const index = page?.panels.findIndex((panel) => panel.id === id) ?? -1;
+    if (index >= 0) {
+      return `panel ${index + 1}`;
+    }
+    const added = suggestion.changes.filter((change) => change.op === "add_panel").findIndex((change) => change.op === "add_panel" && change.panelId === id);
+    return added >= 0 ? `new panel ${added + 1}` : "a panel";
+  };
+  const textName = (id: string) => {
+    const index = page?.bubbles.findIndex((bubble) => bubble.id === id) ?? -1;
+    return index >= 0 ? `text ${index + 1}` : "a text box";
+  };
+  const imageName = (id: string, panelId?: string) => {
+    const list = panelId ? page?.panels.find((panel) => panel.id === panelId)?.images : page?.images;
+    const item = list?.find((entry) => entry.id === id);
+    return item ? `"${item.name}"` : "an image";
+  };
+  let newPanels = 0;
+  return suggestion.changes.map((change) => {
+    switch (change.op) {
+      case "add_panel":
+        newPanels += 1;
+        return `+ New panel ${newPanels}`;
+      case "update_panel":
+        return `Move/resize ${panelName(change.panelId)}`;
+      case "remove_panel":
+        return `− Remove ${panelName(change.panelId)}`;
+      case "add_text":
+        return `+ Text "${change.text.length > 30 ? `${change.text.slice(0, 30)}…` : change.text}"`;
+      case "update_text":
+        return change.patch.text !== undefined ? `Rewrite ${textName(change.bubbleId)}` : `Move/resize ${textName(change.bubbleId)}`;
+      case "remove_text":
+        return `− Remove ${textName(change.bubbleId)}`;
+      case "add_placeholder":
+        return `+ Missing asset "${change.name}" in ${panelName(change.panelId)}`;
+      case "update_image":
+        return `Move/resize ${imageName(change.imageId, change.panelId)}`;
+      case "remove_placeholder":
+        return `− Remove ${imageName(change.imageId, change.panelId)}`;
+    }
+  });
+}
+
+/* ---------- Loading from a project file ---------- */
+
+const isNum = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isStr = (value: unknown): value is string => typeof value === "string";
+const isBox = (value: Record<string, unknown>) => isNum(value.x) && isNum(value.y) && isNum(value.width) && isNum(value.height);
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object";
+const BUBBLE_TYPES: BubbleType[] = ["rect", "rounded", "circle"];
+
+function isValidChange(raw: unknown): raw is LayoutChange {
+  if (!isRecord(raw) || !isStr(raw.op)) {
+    return false;
+  }
+  const hasBefore = isRecord(raw.before) && isBox(raw.before);
+  const hasPatch = isRecord(raw.patch);
+  switch (raw.op) {
+    case "add_panel":
+      return isStr(raw.panelId) && isBox(raw);
+    case "update_panel":
+    case "remove_panel":
+      return isStr(raw.panelId) && hasBefore && (raw.op === "remove_panel" || hasPatch);
+    case "add_text":
+      return isStr(raw.bubbleId) && isStr(raw.text) && BUBBLE_TYPES.includes(raw.shape as BubbleType) && isBox(raw);
+    case "update_text":
+    case "remove_text":
+      return isStr(raw.bubbleId) && hasBefore && (raw.op === "remove_text" || hasPatch);
+    case "add_placeholder":
+      return isStr(raw.imageId) && isStr(raw.name) && isBox(raw);
+    case "update_image":
+    case "remove_placeholder":
+      return isStr(raw.imageId) && hasBefore && (raw.op === "remove_placeholder" || hasPatch);
+    default:
+      return false;
+  }
+}
+
 /** Keeps only well-formed suggestions from a loaded project file. */
 export function sanitizeSuggestions(raw: unknown): ClaudeSuggestion[] {
   if (!Array.isArray(raw)) {
@@ -132,34 +548,48 @@ export function sanitizeSuggestions(raw: unknown): ClaudeSuggestion[] {
   }
   const result: ClaudeSuggestion[] = [];
   for (const entry of raw) {
-    if (!entry || typeof entry !== "object") {
+    if (!isRecord(entry) || !isStr(entry.id)) {
       continue;
     }
-    const item = entry as Partial<ClaudeSuggestion>;
-    const options = Array.isArray(item.options) ? item.options.filter((option): option is string => typeof option === "string") : [];
-    if (
-      item.kind !== "text" ||
-      typeof item.id !== "string" ||
-      typeof item.pageId !== "string" ||
-      typeof item.bubbleId !== "string" ||
-      options.length === 0
-    ) {
-      continue;
-    }
-    const status = item.status === "accepted" || item.status === "rejected" ? item.status : "pending";
-    result.push({
-      id: item.id,
-      kind: "text",
-      pageId: item.pageId,
-      bubbleId: item.bubbleId,
-      oldText: typeof item.oldText === "string" ? item.oldText : "",
-      options: options.slice(0, MAX_SUGGESTION_OPTIONS),
-      reason: typeof item.reason === "string" ? item.reason : "",
-      ...(typeof item.label === "string" && item.label ? { label: item.label } : {}),
+    const status = entry.status === "accepted" || entry.status === "rejected" ? entry.status : "pending";
+    const base = {
+      id: entry.id,
+      reason: isStr(entry.reason) ? entry.reason : "",
+      ...(isStr(entry.label) && entry.label ? { label: entry.label } : {}),
       status,
-      ...(status === "accepted" && typeof item.chosen === "number" ? { chosen: item.chosen } : {}),
-      createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date(0).toISOString()
-    });
+      createdAt: isStr(entry.createdAt) ? entry.createdAt : new Date(0).toISOString()
+    } as const;
+
+    if (entry.kind === "text") {
+      const options = Array.isArray(entry.options) ? entry.options.filter(isStr) : [];
+      if (!isStr(entry.pageId) || !isStr(entry.bubbleId) || options.length === 0) {
+        continue;
+      }
+      result.push({
+        ...base,
+        kind: "text",
+        pageId: entry.pageId,
+        bubbleId: entry.bubbleId,
+        oldText: isStr(entry.oldText) ? entry.oldText : "",
+        options: options.slice(0, MAX_SUGGESTION_OPTIONS),
+        ...(status === "accepted" && isNum(entry.chosen) ? { chosen: entry.chosen } : {})
+      });
+    } else if (entry.kind === "layout") {
+      const changes = Array.isArray(entry.changes) ? entry.changes.filter(isValidChange) : [];
+      const newPage =
+        isRecord(entry.newPage) && isStr(entry.newPage.pageId) && isStr(entry.newPage.name) && isStr(entry.newPage.afterPageId)
+          ? { pageId: entry.newPage.pageId, name: entry.newPage.name, afterPageId: entry.newPage.afterPageId }
+          : undefined;
+      if (changes.length === 0 || (!isStr(entry.pageId) && !newPage)) {
+        continue;
+      }
+      result.push({
+        ...base,
+        kind: "layout",
+        ...(newPage ? { newPage } : { pageId: entry.pageId as string }),
+        changes
+      });
+    }
   }
   return result;
 }

@@ -133,12 +133,17 @@ export type ProjectPage = {
   bubbles: Bubble[];
 };
 
-/**
- * A change Claude suggested through the Claude MCP link. Nothing changes until the user accepts it.
- * Decided suggestions stay in the list (until cleared) so Claude can see what the user liked.
- */
-export type ClaudeSuggestion = {
+type ClaudeSuggestionBase = {
   id: string;
+  reason: string;
+  /** What the user asked Claude for, for example "Funnier dialogue". Groups suggestions in the list. */
+  label?: string;
+  status: "pending" | "accepted" | "rejected";
+  createdAt: string;
+};
+
+/** New text for an existing text box. */
+export type TextSuggestion = ClaudeSuggestionBase & {
   kind: "text";
   pageId: string;
   bubbleId: string;
@@ -146,14 +151,48 @@ export type ClaudeSuggestion = {
   oldText: string;
   /** One to three new texts to choose from. */
   options: string[];
-  reason: string;
-  /** What the user asked Claude for, for example "Funnier dialogue". Groups suggestions in the list. */
-  label?: string;
-  status: "pending" | "accepted" | "rejected";
   /** Accepted only: the option that was used. */
   chosen?: number;
-  createdAt: string;
 };
+
+export type LayoutBox = { x: number; y: number; width: number; height: number };
+
+/**
+ * One change of a layout suggestion. Existing items are named by id; `before` keeps how they looked when Claude
+ * made the suggestion, to tell when the user changed them since. Images inside a panel use the panel's coordinates.
+ */
+export type LayoutChange =
+  | ({ op: "add_panel"; panelId: string; rotation?: number } & LayoutBox)
+  | { op: "update_panel"; panelId: string; patch: Partial<LayoutBox & { rotation: number }>; before: LayoutBox & { rotation: number } }
+  | { op: "remove_panel"; panelId: string; before: LayoutBox & { rotation: number } }
+  | ({ op: "add_text"; bubbleId: string; text: string; shape: BubbleType; tail?: { x: number; y: number } } & LayoutBox)
+  | { op: "update_text"; bubbleId: string; patch: Partial<LayoutBox & { text: string }>; before: LayoutBox & { text: string } }
+  | { op: "remove_text"; bubbleId: string; before: LayoutBox & { text: string } }
+  | ({ op: "add_placeholder"; imageId: string; name: string; panelId?: string } & LayoutBox)
+  | {
+      op: "update_image";
+      imageId: string;
+      panelId?: string;
+      patch: Partial<LayoutBox & { rotation: number }>;
+      before: LayoutBox & { rotation: number };
+    }
+  | { op: "remove_placeholder"; imageId: string; panelId?: string; before: LayoutBox };
+
+/** Changes to one page's layout (or a new page), accepted or rejected as a whole. */
+export type LayoutSuggestion = ClaudeSuggestionBase & {
+  kind: "layout";
+  /** The page to change. Left out when the suggestion adds a new page. */
+  pageId?: string;
+  /** Set when the suggestion adds a page: it goes after `afterPageId` (or at the end when that page is gone). */
+  newPage?: { pageId: string; name: string; afterPageId: string };
+  changes: LayoutChange[];
+};
+
+/**
+ * A change Claude suggested through the Claude MCP link. Nothing changes until the user accepts it.
+ * Decided suggestions stay in the list (until cleared) so Claude can see what the user liked.
+ */
+export type ClaudeSuggestion = TextSuggestion | LayoutSuggestion;
 
 export type Project = {
   id: string;

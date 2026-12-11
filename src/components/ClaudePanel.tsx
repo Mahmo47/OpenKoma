@@ -1,8 +1,14 @@
 import { useState } from "react";
-import type { ClaudeSuggestion } from "../types";
+import type { ClaudeSuggestion, LayoutSuggestion, TextSuggestion } from "../types";
 import { useClaudeLinkStore } from "../lib/claudeLink";
 import { useEditorStore } from "../lib/store";
-import { findSuggestionTarget, getSuggestions, getSuggestionState } from "../lib/suggestions";
+import {
+  describeLayoutChanges,
+  findSuggestionTarget,
+  getSuggestionPageIndex,
+  getSuggestions,
+  getSuggestionState
+} from "../lib/suggestions";
 
 const buttonClass = "studio-btn h-8 px-2.5 text-xs tracking-[0.01em] disabled:cursor-not-allowed disabled:opacity-40";
 const sectionTitleClass = "px-1 text-[11px] uppercase tracking-[0.14em] text-[var(--text-secondary)]";
@@ -23,6 +29,134 @@ function groupByLabel(suggestions: ClaudeSuggestion[]) {
 }
 
 function SuggestionCard({ suggestion }: { suggestion: ClaudeSuggestion }) {
+  return suggestion.kind === "text" ? <TextSuggestionCard suggestion={suggestion} /> : <LayoutSuggestionCard suggestion={suggestion} />;
+}
+
+function LayoutSuggestionCard({ suggestion }: { suggestion: LayoutSuggestion }) {
+  const project = useEditorStore((state) => state.project);
+  const preview = useEditorStore((state) => state.previewSuggestion);
+  const showBefore = useEditorStore((state) => state.previewShowBefore);
+  const setPreviewSuggestion = useEditorStore((state) => state.setPreviewSuggestion);
+  const setPreviewShowBefore = useEditorStore((state) => state.setPreviewShowBefore);
+  const setActivePage = useEditorStore((state) => state.setActivePage);
+  const clearSelection = useEditorStore((state) => state.clearSelection);
+  const acceptSuggestion = useEditorStore((state) => state.acceptSuggestion);
+  const rejectSuggestion = useEditorStore((state) => state.rejectSuggestion);
+
+  const pageIndex = getSuggestionPageIndex(project, suggestion);
+  const state = getSuggestionState(project, suggestion);
+  const isSelected = preview?.id === suggestion.id;
+  const changes = describeLayoutChanges(project, suggestion);
+  const title = suggestion.newPage
+    ? `New page${pageIndex >= 0 ? ` after P${pageIndex + 1}` : ""}: ${suggestion.newPage.name}`
+    : pageIndex >= 0
+      ? `P${pageIndex + 1} · Layout`
+      : "Page deleted";
+
+  /** Shows the page with the suggested layout. */
+  const show = () => {
+    setPreviewSuggestion({ id: suggestion.id, option: 0 });
+    clearSelection();
+    const page = project.pages[pageIndex];
+    if (page && project.activePageId !== page.id) {
+      setActivePage(page.id);
+    }
+  };
+
+  return (
+    <div
+      className={`rounded-xl border p-2 text-xs transition ${
+        isSelected ? "border-violet-500 bg-[var(--panel-0)]" : "border-[var(--line-soft)] bg-[var(--panel-1)] hover:border-[var(--line-strong)]"
+      }`}
+      onClick={show}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          show();
+        }
+      }}
+      title="Show the page with this layout"
+    >
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <span className="studio-chip truncate px-2 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]" title={title}>
+          {title}
+        </span>
+        {state === "outdated" ? (
+          <span
+            className="shrink-0 text-[10px] font-semibold text-amber-500"
+            title="You changed this page after Claude suggested this. Accepting still works; changes to items that are gone are skipped"
+          >
+            Outdated
+          </span>
+        ) : null}
+        {state === "gone" ? <span className="shrink-0 text-[10px] font-semibold text-red-500">Gone</span> : null}
+      </div>
+
+      <ul className="space-y-0.5 text-[var(--text-primary)]">
+        {changes.map((line, index) => (
+          <li key={index} className={line.startsWith("−") ? "text-red-500" : line.startsWith("+") ? "text-violet-500" : ""}>
+            {line}
+          </li>
+        ))}
+      </ul>
+
+      {suggestion.reason ? <div className="mt-1 italic text-[var(--text-secondary)]">{suggestion.reason}</div> : null}
+
+      {isSelected ? (
+        <div className="mt-2 flex rounded-full border border-[var(--line-soft)] p-0.5 text-[11px] font-semibold [&>button]:flex-1">
+          {(
+            [
+              [true, "Before"],
+              [false, "After"]
+            ] as const
+          ).map(([before, label]) => (
+            <button
+              key={label}
+              type="button"
+              className={`rounded-full px-2 py-0.5 ${showBefore === before ? "bg-violet-500 text-white" : "text-[var(--text-secondary)]"}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                setPreviewShowBefore(before);
+              }}
+              title={before ? "Show the page as it is now" : "Show the page with Claude's layout"}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="mt-2 flex gap-1 [&>button]:flex-1">
+        <button
+          type="button"
+          className={`${buttonClass} studio-btn-primary`}
+          disabled={state === "gone"}
+          onClick={(event) => {
+            event.stopPropagation();
+            acceptSuggestion(suggestion.id, 0);
+          }}
+          title="Apply all these changes (one undo step)"
+        >
+          Accept
+        </button>
+        <button
+          type="button"
+          className={buttonClass}
+          onClick={(event) => {
+            event.stopPropagation();
+            rejectSuggestion(suggestion.id);
+          }}
+        >
+          Reject
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function TextSuggestionCard({ suggestion }: { suggestion: TextSuggestion }) {
   const project = useEditorStore((state) => state.project);
   const preview = useEditorStore((state) => state.previewSuggestion);
   const setPreviewSuggestion = useEditorStore((state) => state.setPreviewSuggestion);
@@ -135,16 +269,21 @@ function SuggestionCard({ suggestion }: { suggestion: ClaudeSuggestion }) {
 
 function DoneRow({ suggestion }: { suggestion: ClaudeSuggestion }) {
   const project = useEditorStore((state) => state.project);
-  const target = findSuggestionTarget(project, suggestion);
+  const pageIndex = getSuggestionPageIndex(project, suggestion);
   const accepted = suggestion.status === "accepted";
-  const text = accepted ? suggestion.options[suggestion.chosen ?? 0] : suggestion.options[0];
+  const text =
+    suggestion.kind === "text"
+      ? accepted
+        ? suggestion.options[suggestion.chosen ?? 0]
+        : suggestion.options[0]
+      : `Layout: ${suggestion.reason || describeLayoutChanges(project, suggestion)[0]}`;
   return (
     <div className="flex items-start gap-2 rounded-lg border border-[var(--line-soft)] px-2 py-1 text-xs">
       <span className={accepted ? "text-emerald-500" : "text-red-500"} title={accepted ? "Accepted" : "Rejected"}>
         {accepted ? "✓" : "✗"}
       </span>
       <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]" title={text}>
-        {target ? `P${target.pageIndex + 1}: ` : ""}
+        {pageIndex >= 0 ? `P${pageIndex + 1}: ` : ""}
         {text}
       </span>
     </div>
@@ -182,7 +321,7 @@ export default function ClaudePanel() {
             className={`${buttonClass} studio-btn-primary w-full`}
             disabled={acceptable.length === 0}
             onClick={() => acceptAllSuggestions()}
-            title="Accept every suggestion with its first option (or the option you are previewing). One undo step"
+            title="Accept every suggestion (text: its first option, or the option you are previewing). One undo step"
           >
             Accept all ({acceptable.length})
           </button>

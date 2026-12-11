@@ -241,12 +241,74 @@ server.registerTool(
   ({ label, suggestions }) => run(async () => asText(await askApp("suggest_text", { label, suggestions })))
 );
 
+const panelRef = z
+  .union([z.number().int().min(1), z.string()])
+  .describe('Panel number on the page (as read_page shows it), or the "ref" of a panel added earlier in this suggestion.');
+
+server.registerTool(
+  "suggest_layout",
+  {
+    title: "Suggest a layout change",
+    description: [
+      "Suggests layout changes for one page of the open storyboard, or a new page. The user previews them (Before/After) and accepts or rejects them all together, so keep each suggestion to one idea.",
+      "Read the page first (read_page, page_picture). Positions are page pixels from the top-left corner; images inside a panel use the panel's own coordinates. Panels, text boxes, and images are numbered as read_page shows them.",
+      "Ops: add_panel (x, y, width, height, optional rotation and ref), update_panel (panel + any of x, y, width, height, rotation), remove_panel (panel; not allowed when it holds the user's art),",
+      "add_text (text, x, y, width, height, optional shape rect|rounded|circle and tail_to {x, y} = the page point the speech tail points at), update_text (text_box + any of x, y, width, height, text), remove_text (text_box),",
+      "add_placeholder (name of the missing art, x, y, width, height, optional panel), update_image (image, optional panel, + any of x, y, width, height, rotation), remove_placeholder (image, optional panel; only missing assets, never the user's art).",
+      "If any change is invalid, nothing is suggested and the answer lists the problems."
+    ].join(" "),
+    inputSchema: {
+      label: z.string().optional().describe('What the user asked for, in a few words. Groups suggestions in the list.'),
+      reason: z.string().describe("Why this layout is better, in one or two short sentences."),
+      page: z.string().optional().describe("Page number or name to change. Leave out for the open page. Not used with new_page."),
+      new_page: z
+        .object({
+          after_page: z.string().optional().describe("Page number or name the new page goes after (default: the open page)."),
+          name: z.string().optional()
+        })
+        .optional()
+        .describe("Set to suggest a new, empty page instead; the changes then add its panels, text, and placeholders."),
+      changes: z
+        .array(
+          z.object({
+            op: z.enum([
+              "add_panel",
+              "update_panel",
+              "remove_panel",
+              "add_text",
+              "update_text",
+              "remove_text",
+              "add_placeholder",
+              "update_image",
+              "remove_placeholder"
+            ]),
+            ref: z.string().optional().describe("add_panel only: a name for the new panel, so later changes can put placeholders in it."),
+            panel: panelRef.optional(),
+            text_box: z.number().int().min(1).optional(),
+            image: z.number().int().min(1).optional(),
+            x: z.number().optional(),
+            y: z.number().optional(),
+            width: z.number().optional(),
+            height: z.number().optional(),
+            rotation: z.number().optional(),
+            text: z.string().optional(),
+            shape: z.enum(["rect", "rounded", "circle"]).optional(),
+            tail_to: z.object({ x: z.number(), y: z.number() }).optional(),
+            name: z.string().optional()
+          })
+        )
+        .min(1)
+    }
+  },
+  (args) => run(async () => asText(await askApp("suggest_layout", args)))
+);
+
 server.registerTool(
   "list_suggestions",
   {
     title: "List suggestions",
     description:
-      "Lists Claude's suggestions in the open storyboard and what the user did with them: pending, accepted (and which option), or rejected. Use it to learn what the user likes before suggesting more. A pending suggestion can be 'outdated' (the user changed the text since) or 'gone' (the text box was deleted).",
+      "Lists Claude's suggestions (text and layout) in the open storyboard and what the user did with them: pending, accepted (and which option), or rejected. Use it to learn what the user likes before suggesting more. A pending suggestion can be 'outdated' (the user changed the text since) or 'gone' (the text box was deleted).",
     annotations: { readOnlyHint: true }
   },
   () => run(async () => asText(await askApp("list_suggestions")))

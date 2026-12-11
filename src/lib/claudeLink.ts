@@ -1,7 +1,16 @@
 import { create } from "zustand";
-import type { Bubble, ImageItem, Panel, Project, ProjectPage } from "../types";
+import { v4 as uuidv4 } from "uuid";
+import type { Bubble, BubbleType, ImageItem, LayoutChange, Panel, Project, ProjectPage } from "../types";
 import { RECT_PANEL_SHAPE } from "./panelGeometry";
-import { getPendingSuggestions, getSuggestions, getSuggestionState, findSuggestionTarget, TextSuggestionInput } from "./suggestions";
+import {
+  describeLayoutChanges,
+  findSuggestionTarget,
+  getPendingSuggestions,
+  getSuggestionPageIndex,
+  getSuggestions,
+  getSuggestionState,
+  TextSuggestionInput
+} from "./suggestions";
 import { useEditorStore } from "./store";
 
 /**
@@ -118,6 +127,8 @@ async function handleRequest(request: LinkRequest): Promise<unknown> {
     }
     case "suggest_text":
       return suggestText(project, request.params);
+    case "suggest_layout":
+      return suggestLayout(project, request.params);
     case "list_suggestions":
       return listSuggestions(project);
     default:
@@ -170,8 +181,9 @@ function describeProject(project: Project) {
 }
 
 /** Image details without the picture data itself (which can be megabytes). */
-function describeImage(image: ImageItem) {
+function describeImage(image: ImageItem, index: number) {
   return {
+    image: index + 1,
     name: image.name,
     ...(image.image.placeholder ? { missingAsset: image.image.placeholder } : {}),
     ...(image.temporary ? { temporary: true } : {}),
@@ -219,11 +231,11 @@ function describePage(project: Project, page: ProjectPage) {
   return {
     ...pageLabel(project, page),
     size: { width: page.canvas.width, height: page.canvas.height },
-    note: "Positions are in page pixels from the top-left corner; images inside a panel use the panel's own coordinates. Lists go bottom to top (later items are drawn on top).",
+    note: "Positions are in page pixels from the top-left corner; images inside a panel use the panel's own coordinates. Lists go bottom to top (later items are drawn on top). Panels, text boxes, and images are numbered from 1 in list order.",
     panels: page.panels.map(describePanel),
     textBoxes: page.bubbles.map((bubble, index) => {
       const panel = panelOfBubble(page, bubble);
-      const pending = getPendingSuggestions(project).some((suggestion) => suggestion.bubbleId === bubble.id);
+      const pending = getPendingSuggestions(project).some((suggestion) => suggestion.kind === "text" && suggestion.bubbleId === bubble.id);
       return {
         textBox: index + 1,
         text: bubble.text,
@@ -294,18 +306,275 @@ function suggestText(project: Project, params: Record<string, unknown> | undefin
 /** All suggestions with what the user decided, so Claude can learn what the user likes. */
 function listSuggestions(project: Project) {
   return getSuggestions(project).map((suggestion) => {
-    const target = findSuggestionTarget(project, suggestion);
     const state = getSuggestionState(project, suggestion);
-    return {
+    const common = {
       status: suggestion.status,
+      kind: suggestion.kind,
       ...(suggestion.label ? { label: suggestion.label } : {}),
-      ...(target ? { page: target.pageIndex + 1, textBox: target.bubbleIndex + 1 } : {}),
       ...(suggestion.status === "pending" && state !== "ok" ? { state } : {}),
+      reason: suggestion.reason
+    };
+    if (suggestion.kind === "layout") {
+      const pageIndex = getSuggestionPageIndex(project, suggestion);
+      return {
+        ...common,
+        ...(suggestion.newPage
+          ? { newPage: suggestion.newPage.name, afterPage: pageIndex >= 0 ? pageIndex + 1 : undefined }
+          : pageIndex >= 0
+            ? { page: pageIndex + 1 }
+            : {}),
+        changes: describeLayoutChanges(project, suggestion)
+      };
+    }
+    const target = findSuggestionTarget(project, suggestion);
+    return {
+      ...common,
+      ...(target ? { page: target.pageIndex + 1, textBox: target.bubbleIndex + 1 } : {}),
       oldText: suggestion.oldText,
       options: suggestion.options,
       ...(suggestion.status === "accepted" ? { chosenOption: (suggestion.chosen ?? 0) + 1 } : {}),
-      ...(target && suggestion.status !== "pending" ? { textNow: target.bubble.text } : {}),
-      reason: suggestion.reason
+      ...(target && suggestion.status !== "pending" ? { textNow: target.bubble.text } : {})
     };
   });
+}
+
+type RawLayoutChange = {
+  op?: unknown;
+  ref?: unknown;
+  panel?: unknown;
+  text_box?: unknown;
+  image?: unknown;
+  x?: unknown;
+  y?: unknown;
+  width?: unknown;
+  height?: unknown;
+  rotation?: unknown;
+  text?: unknown;
+  shape?: unknown;
+  tail_to?: unknown;
+  name?: unknown;
+};
+
+const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+
+/**
+ * Turns Claude's layout request into one layout suggestion. Items are named by number, as read_page shows them;
+ * new panels can get a `ref` name that later changes use as their `panel`. Any problem refuses the whole suggestion,
+ * because its changes depend on each other.
+ */
+function suggestLayout(project: Project, params: Record<string, unknown> | undefined) {
+  const { label, reason, page: pageRef, new_page: newPageRaw, changes: rawChanges } = (params ?? {}) as {
+    label?: unknown;
+    reason?: unknown;
+    page?: unknown;
+    new_page?: unknown;
+    changes?: unknown;
+  };
+  if (!Array.isArray(rawChanges) || rawChanges.length === 0) {
+    throw new Error("No changes were given.");
+  }
+  const newPageInput = newPageRaw && typeof newPageRaw === "object" ? (newPageRaw as { after_page?: unknown; name?: unknown }) : undefined;
+  const basePage: ProjectPage | undefined = newPageInput ? undefined : findPage(project, pageRef);
+  const afterPage = newPageInput ? findPage(project, newPageInput.after_page) : undefined;
+  const problems: string[] = [];
+  const refs = new Map<string, string>();
+  const changes: LayoutChange[] = [];
+
+  const panelIdOf = (value: unknown, where: string): string | undefined => {
+    if (typeof value === "string" && refs.has(value)) {
+      return refs.get(value);
+    }
+    const number = Number(value);
+    const panel = basePage && Number.isInteger(number) ? basePage.panels[number - 1] : undefined;
+    if (!panel) {
+      problems.push(`${where}: no panel ${String(value)}${basePage ? ` (the page has ${basePage.panels.length})` : ""}`);
+    }
+    return panel?.id;
+  };
+  const boxOf = (raw: RawLayoutChange, where: string) => {
+    const box = { x: num(raw.x), y: num(raw.y), width: num(raw.width), height: num(raw.height) };
+    if (box.x === undefined || box.y === undefined || box.width === undefined || box.height === undefined) {
+      problems.push(`${where}: x, y, width, and height are needed`);
+      return undefined;
+    }
+    return box as { x: number; y: number; width: number; height: number };
+  };
+  const patchOf = (raw: RawLayoutChange) => {
+    const patch: Record<string, number> = {};
+    for (const key of ["x", "y", "width", "height", "rotation"] as const) {
+      const value = num(raw[key]);
+      if (value !== undefined) {
+        patch[key] = value;
+      }
+    }
+    return patch;
+  };
+
+  rawChanges.forEach((entry, index) => {
+    const raw = (entry ?? {}) as RawLayoutChange;
+    const where = `Change ${index + 1} (${String(raw.op)})`;
+    switch (raw.op) {
+      case "add_panel": {
+        const box = boxOf(raw, where);
+        if (!box) {
+          return;
+        }
+        const panelId = uuidv4();
+        if (typeof raw.ref === "string" && raw.ref) {
+          refs.set(raw.ref, panelId);
+        }
+        changes.push({ op: "add_panel", panelId, ...box, ...(num(raw.rotation) !== undefined ? { rotation: num(raw.rotation) } : {}) });
+        return;
+      }
+      case "update_panel":
+      case "remove_panel": {
+        const panelId = panelIdOf(raw.panel, where);
+        const panel = basePage?.panels.find((entry) => entry.id === panelId);
+        if (!panel) {
+          if (panelId) {
+            problems.push(`${where}: only panels that exist already can be changed or removed`);
+          }
+          return;
+        }
+        const before = { x: panel.x, y: panel.y, width: panel.width, height: panel.height, rotation: panel.rotation };
+        if (raw.op === "remove_panel") {
+          if (panel.images.some((item) => !item.image.placeholder)) {
+            problems.push(`${where}: panel ${String(raw.panel)} has the user's art in it, so it cannot be removed (move or resize it instead)`);
+            return;
+          }
+          changes.push({ op: "remove_panel", panelId: panel.id, before });
+        } else {
+          const patch = patchOf(raw);
+          if (Object.keys(patch).length === 0) {
+            problems.push(`${where}: nothing to change (give x, y, width, height, or rotation)`);
+            return;
+          }
+          changes.push({ op: "update_panel", panelId: panel.id, patch, before });
+        }
+        return;
+      }
+      case "add_text": {
+        const box = boxOf(raw, where);
+        if (!box) {
+          return;
+        }
+        if (typeof raw.text !== "string") {
+          problems.push(`${where}: text is needed`);
+          return;
+        }
+        const shape: BubbleType = raw.shape === "rect" || raw.shape === "circle" ? raw.shape : "rounded";
+        const tail = raw.tail_to && typeof raw.tail_to === "object" ? (raw.tail_to as { x?: unknown; y?: unknown }) : undefined;
+        const tailX = num(tail?.x);
+        const tailY = num(tail?.y);
+        changes.push({
+          op: "add_text",
+          bubbleId: uuidv4(),
+          text: raw.text,
+          shape,
+          ...box,
+          ...(tailX !== undefined && tailY !== undefined ? { tail: { x: tailX - box.x, y: tailY - box.y } } : {})
+        });
+        return;
+      }
+      case "update_text":
+      case "remove_text": {
+        const number = Number(raw.text_box);
+        const bubble = basePage && Number.isInteger(number) ? basePage.bubbles[number - 1] : undefined;
+        if (!bubble) {
+          problems.push(`${where}: no text box ${String(raw.text_box)}${basePage ? ` (the page has ${basePage.bubbles.length})` : ""}`);
+          return;
+        }
+        const before = { x: bubble.x, y: bubble.y, width: bubble.width, height: bubble.height, text: bubble.text };
+        if (raw.op === "remove_text") {
+          changes.push({ op: "remove_text", bubbleId: bubble.id, before });
+          return;
+        }
+        const patch: Record<string, number | string> = patchOf(raw);
+        delete patch.rotation;
+        if (typeof raw.text === "string") {
+          patch.text = raw.text;
+        }
+        if (Object.keys(patch).length === 0) {
+          problems.push(`${where}: nothing to change (give x, y, width, height, or text)`);
+          return;
+        }
+        changes.push({ op: "update_text", bubbleId: bubble.id, patch, before });
+        return;
+      }
+      case "add_placeholder": {
+        const box = boxOf(raw, where);
+        if (!box) {
+          return;
+        }
+        if (typeof raw.name !== "string" || !raw.name.trim()) {
+          problems.push(`${where}: a name is needed (what the missing art shows)`);
+          return;
+        }
+        const panelId = raw.panel === undefined || raw.panel === null ? undefined : panelIdOf(raw.panel, where);
+        if (raw.panel !== undefined && raw.panel !== null && !panelId) {
+          return;
+        }
+        changes.push({ op: "add_placeholder", imageId: uuidv4(), name: raw.name.trim(), ...(panelId ? { panelId } : {}), ...box });
+        return;
+      }
+      case "update_image":
+      case "remove_placeholder": {
+        const panelId = raw.panel === undefined || raw.panel === null ? undefined : panelIdOf(raw.panel, where);
+        if (raw.panel !== undefined && raw.panel !== null && !panelId) {
+          return;
+        }
+        const list = panelId ? basePage?.panels.find((panel) => panel.id === panelId)?.images : basePage?.images;
+        const number = Number(raw.image);
+        const item = list && Number.isInteger(number) ? list[number - 1] : undefined;
+        if (!item) {
+          problems.push(`${where}: no image ${String(raw.image)} ${panelId ? `in panel ${String(raw.panel)}` : "on the page"}`);
+          return;
+        }
+        const before = { x: item.x, y: item.y, width: item.width, height: item.height, rotation: item.rotation };
+        if (raw.op === "remove_placeholder") {
+          if (!item.image.placeholder) {
+            problems.push(`${where}: "${item.name}" is the user's art, not a missing asset, so it cannot be removed (move or resize it instead)`);
+            return;
+          }
+          changes.push({ op: "remove_placeholder", imageId: item.id, ...(panelId ? { panelId } : {}), before });
+          return;
+        }
+        const patch = patchOf(raw);
+        if (Object.keys(patch).length === 0) {
+          problems.push(`${where}: nothing to change (give x, y, width, height, or rotation)`);
+          return;
+        }
+        changes.push({ op: "update_image", imageId: item.id, ...(panelId ? { panelId } : {}), patch, before });
+        return;
+      }
+      default:
+        problems.push(`${where}: unknown op`);
+    }
+  });
+
+  if (problems.length > 0) {
+    throw new Error(`Nothing was suggested, because:\n- ${problems.join("\n- ")}`);
+  }
+
+  const added = useEditorStore.getState().addLayoutSuggestion({
+    ...(basePage ? { pageId: basePage.id } : {}),
+    ...(afterPage
+      ? {
+          newPage: {
+            pageId: uuidv4(),
+            name: typeof newPageInput?.name === "string" && newPageInput.name.trim() ? newPageInput.name.trim() : `Page ${project.pages.length + 1}`,
+            afterPageId: afterPage.id
+          }
+        }
+      : {}),
+    changes,
+    reason: typeof reason === "string" ? reason : "",
+    label: typeof label === "string" ? label : undefined
+  });
+  useEditorStore.getState().setSidebarMode("claude");
+  return {
+    added: added ? 1 : 0,
+    changes: changes.length,
+    note: "The layout suggestion is in the Claude list in OpenKoma. The user previews it (Before/After) and accepts or rejects it as a whole."
+  };
 }
