@@ -360,6 +360,8 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   const project = useEditorStore((state) => state.project);
   const activePage = useEditorStore((state) => getActivePage(state.project));
   const selection = useEditorStore((state) => state.selection);
+  const suggestions = useEditorStore((state) => state.project.suggestions);
+  const previewSuggestion = useEditorStore((state) => state.previewSuggestion);
   const manualPanelMode = useEditorStore((state) => state.manualPanelMode);
   const snapSizeTo16 = useEditorStore((state) => state.snapSizeTo16);
 
@@ -380,6 +382,15 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   const transformerRef = useRef<Konva.Transformer | null>(null);
   const imageTransformerRef = useRef<Konva.Transformer | null>(null);
   const [zoom, setZoom] = useState(0.27);
+
+  const pendingSuggestionBubbleIds = useMemo(
+    () => new Set((suggestions ?? []).filter((entry) => entry.status === "pending").map((entry) => entry.bubbleId)),
+    [suggestions]
+  );
+  const previewedSuggestion = useMemo(() => {
+    const suggestion = previewSuggestion && suggestions?.find((entry) => entry.id === previewSuggestion.id && entry.status === "pending");
+    return suggestion ? { bubbleId: suggestion.bubbleId, text: suggestion.options[previewSuggestion.option] ?? suggestion.options[0] } : undefined;
+  }, [previewSuggestion, suggestions]);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   /** True while the page is fitted to the view; then resizing the view refits it. */
   const autoFitRef = useRef(true);
@@ -1200,6 +1211,10 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                       ? { ...storedBubble, tail: { ...storedBubble.tail, x: tailDraft.x, y: tailDraft.y } }
                       : storedBubble;
                   const selected = !isExporting && selection?.kind === "bubble" && selection.id === bubble.id;
+                  // Claude suggestions: a violet outline, and the previewed option's text while the text box is selected (never exported).
+                  const hasSuggestion = !isExporting && pendingSuggestionBubbleIds.has(bubble.id);
+                  const shownBubble =
+                    selected && previewedSuggestion?.bubbleId === bubble.id ? { ...bubble, text: previewedSuggestion.text } : bubble;
                   return (
                     <Group
                       key={bubble.id}
@@ -1247,7 +1262,20 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                       }}
                     >
                       <BubbleShape bubble={bubble} />
-                      <BubbleText bubble={bubble} />
+                      <BubbleText bubble={shownBubble} />
+                      {hasSuggestion && (
+                        <Rect
+                          x={-6 / zoom}
+                          y={-6 / zoom}
+                          width={bubble.width + 12 / zoom}
+                          height={bubble.height + 12 / zoom}
+                          stroke="#8b5cf6"
+                          strokeWidth={3 / zoom}
+                          dash={[10 / zoom, 6 / zoom]}
+                          cornerRadius={8 / zoom}
+                          listening={false}
+                        />
+                      )}
                       {selected && <Rect width={bubble.width} height={bubble.height} stroke="#2563eb" strokeWidth={2} dash={[8, 5]} />}
                     </Group>
                   );

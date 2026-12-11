@@ -5,7 +5,9 @@ import { shouldPreserveImageTransparency } from "../lib/imageFormat";
 import { getPanelRenderTransform } from "../lib/panelGeometry";
 import { drawPanelPath } from "../lib/panelRender";
 import { useEditorStore } from "../lib/store";
+import { getPendingSuggestions } from "../lib/suggestions";
 import BubbleShape from "./BubbleShape";
+import ClaudePanel from "./ClaudePanel";
 import FolderPanel from "./FolderPanel";
 import ImageItemNode, { PanelImages } from "./ImageItemNode";
 
@@ -145,39 +147,44 @@ export default function PageSidebar() {
   const sidebarMode = useEditorStore((state) => state.sidebarMode);
   const setSidebarMode = useEditorStore((state) => state.setSidebarMode);
   const showFolder = sidebarMode === "folder";
+  const showClaude = sidebarMode === "claude";
+  const showPages = sidebarMode === "pages";
+  const pendingCount = getPendingSuggestions(project).length;
 
   return (
     <aside className="studio-surface flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="flex items-center justify-between gap-2 whitespace-nowrap border-b border-[var(--line-soft)] px-3 py-3">
-        {/* Switches the sidebar between the page list and the project folder, like the light/dark switch. */}
-        <div className="studio-subtle flex h-8 min-w-0 items-center gap-2 rounded-full px-2.5">
-          <button
-            type="button"
-            className={`text-xs font-semibold ${showFolder ? "text-[var(--text-secondary)]" : "text-[var(--text-primary)]"}`}
-            onClick={() => setSidebarMode("pages")}
-          >
-            Pages
-          </button>
-          <button
-            type="button"
-            className={`studio-switch ${showFolder ? "is-dark" : ""}`}
-            role="switch"
-            aria-label="Show the project folder"
-            aria-checked={showFolder}
-            onClick={() => setSidebarMode(showFolder ? "pages" : "folder")}
-            title={showFolder ? "Show the pages" : "Show the project folder"}
-          >
-            <span className="studio-switch-thumb" />
-          </button>
-          <button
-            type="button"
-            className={`text-xs font-semibold ${showFolder ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}
-            onClick={() => setSidebarMode("folder")}
-          >
-            Folder
-          </button>
+      <div className="flex items-center justify-between gap-2 whitespace-nowrap border-b border-[var(--line-soft)] px-2 py-3">
+        {/* Switches the sidebar between the page list, the project folder, and Claude's suggestions. */}
+        <div className="studio-subtle flex h-8 shrink-0 items-center gap-0.5 rounded-full p-0.5" role="tablist">
+          {(
+            [
+              ["pages", "Pages", "Show the pages"],
+              ["folder", "Folder", "Show the project folder"],
+              ["claude", "Claude", "Show Claude's suggestions"]
+            ] as const
+          ).map(([mode, label, title]) => {
+            const active = sidebarMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`flex h-7 items-center rounded-full px-1.5 text-xs font-semibold transition ${
+                  active ? "bg-[var(--panel-0)] text-[var(--text-primary)] shadow-sm" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+                onClick={() => setSidebarMode(mode)}
+                title={title}
+              >
+                {label}
+                {mode === "claude" && pendingCount > 0 ? (
+                  <span className="ml-1 inline-flex min-w-[1rem] justify-center rounded-full bg-violet-500 px-1 text-[10px] leading-4 text-white">{pendingCount}</span>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
-        {!showFolder ? (
+        {showPages ? (
           <button className={`${buttonClass} studio-btn-primary shrink-0`} onClick={() => addPage()} title="Add a page" aria-label="Add a page">
             +
           </button>
@@ -185,7 +192,8 @@ export default function PageSidebar() {
       </div>
 
       {showFolder ? <FolderPanel /> : null}
-      <div className={showFolder ? "hidden" : "space-y-2.5 overflow-auto p-2.5"}>
+      {showClaude ? <ClaudePanel /> : null}
+      <div className={showPages ? "space-y-2.5 overflow-auto p-2.5" : "hidden"}>
         {project.pages.map((page, index) => {
           const isActive = project.activePageId === page.id;
           const canMoveUp = index > 0;

@@ -224,11 +224,15 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
           title={
             claudeLinkStatus === "connected"
               ? "Claude is connected: Claude Code can read your pages"
-              : "Claude is not connected. Start Claude Code in the OpenKoma folder and allow the \"openkoma\" MCP server"
+              : claudeLinkStatus === "elsewhere"
+                ? "Claude is linked to another OpenKoma tab. Click into this tab to link it here"
+                : "Claude is not connected. Start Claude Code in the OpenKoma folder and allow the \"openkoma\" MCP server"
           }
         >
           <span
-            className={`inline-block h-2 w-2 rounded-full ${claudeLinkStatus === "connected" ? "bg-emerald-400" : "bg-slate-400"}`}
+            className={`inline-block h-2 w-2 rounded-full ${
+              claudeLinkStatus === "connected" ? "bg-emerald-400" : claudeLinkStatus === "elsewhere" ? "bg-amber-400" : "bg-slate-400"
+            }`}
             aria-hidden="true"
           />
           Claude

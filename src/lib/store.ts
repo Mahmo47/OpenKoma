@@ -39,6 +39,7 @@ import {
   Bubble,
   BubbleType,
   CanvasPreset,
+  ClaudeSuggestion,
   CropConfig,
   ImageItem,
   Panel,
@@ -48,6 +49,16 @@ import {
   ProjectPage,
   Selection
 } from "../types";
+
+import {
+  acceptSuggestions as acceptSuggestionsInProject,
+  addTextSuggestions as addTextSuggestionsToProject,
+  clearDecidedSuggestions as clearDecidedSuggestionsInProject,
+  getPendingSuggestions,
+  rejectSuggestions as rejectSuggestionsInProject,
+  sanitizeSuggestions,
+  TextSuggestionInput
+} from "./suggestions";
 
 type HistoryEntry = {
   forward: Operation[];
@@ -64,8 +75,8 @@ export type NoticeEntry = {
 
 export type ThemeMode = "dark" | "light";
 
-/** What the left sidebar shows: the page list or the project folder. */
-export type SidebarMode = "pages" | "folder";
+/** What the left sidebar shows: the page list, the project folder, or Claude's suggestions. */
+export type SidebarMode = "pages" | "folder" | "claude";
 
 type EditorStore = {
   project: Project;
@@ -99,8 +110,18 @@ type EditorStore = {
     savingProject: boolean;
   };
   notice?: string;
+  /** The Claude suggestion selected in the list: its text box shows that option as a preview (never exported). */
+  previewSuggestion?: { id: string; option: number };
 
   setNotice: (notice?: string) => void;
+  setPreviewSuggestion: (preview?: { id: string; option: number }) => void;
+  /** Adds Claude's text suggestions (one undo step). Returns the ones that were added. */
+  addTextSuggestions: (inputs: TextSuggestionInput[]) => ClaudeSuggestion[];
+  acceptSuggestion: (id: string, option: number) => void;
+  /** Accepts every pending suggestion that still has its text box, each with its previewed or first option. */
+  acceptAllSuggestions: () => void;
+  rejectSuggestion: (id: string) => void;
+  clearDecidedSuggestions: () => void;
   setThemeMode: (mode: ThemeMode) => void;
   setSidebarMode: (mode: SidebarMode) => void;
 
@@ -183,6 +204,7 @@ type EditorStoreSetter = (partial: Partial<EditorStore> | ((state: EditorStore) 
 type EditorStoreGetter = () => EditorStore;
 
 type LegacyProject = {
+  suggestions?: unknown;
   id?: string;
   name?: string;
   canvas?: ProjectPage["canvas"];
@@ -738,7 +760,8 @@ function persistSidebarMode(mode: SidebarMode) {
 
 function getInitialSidebarMode(): SidebarMode {
   try {
-    return window.localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY) === "folder" ? "folder" : "pages";
+    const stored = window.localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY);
+    return stored === "folder" || stored === "claude" ? stored : "pages";
   } catch {
     return "pages";
   }
@@ -1865,7 +1888,8 @@ function normalizeLoadedProject(loaded: LegacyProject): Project {
       id: loaded.id || uuidv4(),
       name: (typeof loaded.name === "string" && loaded.name.trim()) || "Untitled Project",
       pages,
-      activePageId
+      activePageId,
+      suggestions: sanitizeSuggestions(loaded.suggestions)
     };
   }
 
@@ -2548,6 +2572,65 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setSidebarMode: (mode) => {
     persistSidebarMode(mode);
     set({ sidebarMode: mode });
+  },
+
+  setPreviewSuggestion: (preview) => {
+    set({ previewSuggestion: preview });
+  },
+
+  addTextSuggestions: (inputs) => {
+    let added: ClaudeSuggestion[] = [];
+    set((state) => {
+      const result = addTextSuggestionsToProject(state.project, inputs);
+      added = result.added;
+      if (added.length === 0) {
+        return state;
+      }
+      const message = `Claude suggested ${added.length === 1 ? "a text change" : `${added.length} text changes`}`;
+      return withHistory(state, result.project, message) ?? state;
+    });
+    return added;
+  },
+
+  acceptSuggestion: (id, option) => {
+    set((state) => {
+      const result = acceptSuggestionsInProject(state.project, [{ id, option }]);
+      if (result.count === 0) {
+        return state;
+      }
+      const historyState = withHistory(state, result.project, "Accepted Claude's text");
+      return historyState ? { ...historyState, previewSuggestion: undefined } : state;
+    });
+  },
+
+  acceptAllSuggestions: () => {
+    set((state) => {
+      const choices = getPendingSuggestions(state.project).map((suggestion) => ({
+        id: suggestion.id,
+        option: state.previewSuggestion?.id === suggestion.id ? state.previewSuggestion.option : 0
+      }));
+      const result = acceptSuggestionsInProject(state.project, choices);
+      if (result.count === 0) {
+        return state;
+      }
+      const message = `Accepted ${result.count === 1 ? "Claude's text" : `${result.count} of Claude's texts`}`;
+      const historyState = withHistory(state, result.project, message);
+      return historyState ? { ...historyState, previewSuggestion: undefined } : state;
+    });
+  },
+
+  rejectSuggestion: (id) => {
+    set((state) => {
+      const historyState = withHistory(state, rejectSuggestionsInProject(state.project, [id]), "Rejected Claude's text");
+      if (!historyState) {
+        return state;
+      }
+      return state.previewSuggestion?.id === id ? { ...historyState, previewSuggestion: undefined } : historyState;
+    });
+  },
+
+  clearDecidedSuggestions: () => {
+    set((state) => withHistory(state, clearDecidedSuggestionsInProject(state.project), "Cleared Claude's done suggestions") ?? state);
   },
 
   setThemeMode: (mode) => {

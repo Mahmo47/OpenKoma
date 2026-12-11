@@ -133,11 +133,35 @@ export type ProjectPage = {
   bubbles: Bubble[];
 };
 
+/**
+ * A change Claude suggested through the Claude MCP link. Nothing changes until the user accepts it.
+ * Decided suggestions stay in the list (until cleared) so Claude can see what the user liked.
+ */
+export type ClaudeSuggestion = {
+  id: string;
+  kind: "text";
+  pageId: string;
+  bubbleId: string;
+  /** The text box's text when Claude made the suggestion. If the text changed since, the suggestion is outdated. */
+  oldText: string;
+  /** One to three new texts to choose from. */
+  options: string[];
+  reason: string;
+  /** What the user asked Claude for, for example "Funnier dialogue". Groups suggestions in the list. */
+  label?: string;
+  status: "pending" | "accepted" | "rejected";
+  /** Accepted only: the option that was used. */
+  chosen?: number;
+  createdAt: string;
+};
+
 export type Project = {
   id: string;
   name: string;
   pages: ProjectPage[];
   activePageId: string;
+  /** Claude's suggestions, pending and decided. Missing in older projects. */
+  suggestions?: ClaudeSuggestion[];
 };
 
 export type Selection =

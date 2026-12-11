@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { Bubble, ImageItem, Panel, Project, ProjectPage } from "../types";
 import { RECT_PANEL_SHAPE } from "./panelGeometry";
+import { getPendingSuggestions, getSuggestions, getSuggestionState, findSuggestionTarget, TextSuggestionInput } from "./suggestions";
 import { useEditorStore } from "./store";
 
 /**
@@ -9,7 +10,8 @@ import { useEditorStore } from "./store";
  * by itself when the server stops or starts later. Nothing leaves this computer.
  */
 
-export const CLAUDE_LINK_PORT = 5199;
+/** The MCP server's port. `VITE_CLAUDE_LINK_PORT` changes it (must match `OPENKOMA_MCP_PORT` of the server). */
+export const CLAUDE_LINK_PORT = Number(import.meta.env.VITE_CLAUDE_LINK_PORT) || 5199;
 const CLAUDE_LINK_URL = `ws://127.0.0.1:${CLAUDE_LINK_PORT}`;
 /** Retry quickly at first, then slower (each failed try logs one line in the browser console). */
 const RETRY_DELAY_MIN_MS = 3000;
@@ -21,7 +23,8 @@ function retryLater() {
   retryDelay = Math.min(RETRY_DELAY_MAX_MS, retryDelay * 1.5);
 }
 
-type ClaudeLinkStatus = "connected" | "disconnected";
+/** "elsewhere": another OpenKoma tab took the link; this tab takes it back when it gets focus. */
+type ClaudeLinkStatus = "connected" | "disconnected" | "elsewhere";
 
 export const useClaudeLinkStore = create<{ status: ClaudeLinkStatus }>(() => ({ status: "disconnected" }));
 
@@ -48,6 +51,7 @@ export function startClaudeLink() {
 }
 
 function connect() {
+  let replaced = false;
   let socket: WebSocket;
   try {
     socket = new WebSocket(CLAUDE_LINK_URL);
@@ -69,6 +73,10 @@ function connect() {
     } catch {
       return;
     }
+    if ((request as { type?: string }).type === "replaced") {
+      replaced = true;
+      return;
+    }
     if (typeof request.id !== "number" || typeof request.method !== "string") {
       return;
     }
@@ -80,6 +88,13 @@ function connect() {
   });
 
   socket.addEventListener("close", () => {
+    if (replaced) {
+      // Another tab is linked now. Retrying at once would take the link back and forth between the tabs,
+      // so wait until the user works in this tab again.
+      useClaudeLinkStore.setState({ status: "elsewhere" });
+      window.addEventListener("focus", () => connect(), { once: true });
+      return;
+    }
     useClaudeLinkStore.setState({ status: "disconnected" });
     retryLater();
   });
@@ -101,6 +116,10 @@ async function handleRequest(request: LinkRequest): Promise<unknown> {
       const dataUrl = await pagePictureProvider(page.id, Math.max(200, Math.min(maxSide, 4000)));
       return { page: pageLabel(project, page), dataUrl };
     }
+    case "suggest_text":
+      return suggestText(project, request.params);
+    case "list_suggestions":
+      return listSuggestions(project);
     default:
       throw new Error(`Unknown request: ${request.method}`);
   }
@@ -204,6 +223,7 @@ function describePage(project: Project, page: ProjectPage) {
     panels: page.panels.map(describePanel),
     textBoxes: page.bubbles.map((bubble, index) => {
       const panel = panelOfBubble(page, bubble);
+      const pending = getPendingSuggestions(project).some((suggestion) => suggestion.bubbleId === bubble.id);
       return {
         textBox: index + 1,
         text: bubble.text,
@@ -215,9 +235,77 @@ function describePage(project: Project, page: ProjectPage) {
         y: round(bubble.y),
         width: round(bubble.width),
         height: round(bubble.height),
-        fontSize: bubble.fontSize
+        fontSize: bubble.fontSize,
+        ...(pending ? { pendingSuggestion: true } : {})
       };
     }),
     pageImages: page.images.map(describeImage)
   };
+}
+
+type SuggestTextParams = {
+  label?: unknown;
+  suggestions?: unknown;
+};
+
+/** Adds Claude's text suggestions. Each one names a page and a text box number, as read_page shows them. */
+function suggestText(project: Project, params: Record<string, unknown> | undefined) {
+  const { label, suggestions } = (params ?? {}) as SuggestTextParams;
+  if (!Array.isArray(suggestions) || suggestions.length === 0) {
+    throw new Error("No suggestions were given.");
+  }
+  const inputs: TextSuggestionInput[] = [];
+  const problems: string[] = [];
+  suggestions.forEach((raw, index) => {
+    const item = (raw ?? {}) as { page?: unknown; text_box?: unknown; options?: unknown; reason?: unknown };
+    try {
+      const page = findPage(project, item.page);
+      const number = Number(item.text_box);
+      const bubble = Number.isInteger(number) ? page.bubbles[number - 1] : undefined;
+      if (!bubble) {
+        throw new Error(`page ${project.pages.indexOf(page) + 1} has no text box ${String(item.text_box)} (it has ${page.bubbles.length})`);
+      }
+      const options = Array.isArray(item.options) ? item.options.filter((option): option is string => typeof option === "string") : [];
+      if (!options.some((option) => option.trim())) {
+        throw new Error("no new text was given");
+      }
+      inputs.push({
+        pageId: page.id,
+        bubbleId: bubble.id,
+        options,
+        reason: typeof item.reason === "string" ? item.reason : "",
+        label: typeof label === "string" ? label : undefined
+      });
+    } catch (error) {
+      problems.push(`Suggestion ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
+  const added = inputs.length > 0 ? useEditorStore.getState().addTextSuggestions(inputs) : [];
+  if (added.length > 0) {
+    useEditorStore.getState().setSidebarMode("claude");
+  }
+  return {
+    added: added.length,
+    ...(problems.length > 0 ? { problems } : {}),
+    note: added.length > 0 ? "The suggestions are in the Claude list in OpenKoma. The user accepts or rejects them there." : undefined
+  };
+}
+
+/** All suggestions with what the user decided, so Claude can learn what the user likes. */
+function listSuggestions(project: Project) {
+  return getSuggestions(project).map((suggestion) => {
+    const target = findSuggestionTarget(project, suggestion);
+    const state = getSuggestionState(project, suggestion);
+    return {
+      status: suggestion.status,
+      ...(suggestion.label ? { label: suggestion.label } : {}),
+      ...(target ? { page: target.pageIndex + 1, textBox: target.bubbleIndex + 1 } : {}),
+      ...(suggestion.status === "pending" && state !== "ok" ? { state } : {}),
+      oldText: suggestion.oldText,
+      options: suggestion.options,
+      ...(suggestion.status === "accepted" ? { chosenOption: (suggestion.chosen ?? 0) + 1 } : {}),
+      ...(target && suggestion.status !== "pending" ? { textNow: target.bubble.text } : {}),
+      reason: suggestion.reason
+    };
+  });
 }

@@ -83,6 +83,8 @@ function onConnection(socket) {
         greeted = true;
         clearTimeout(helloTimer);
         if (app && app !== socket) {
+          // Tell the older tab, so it waits instead of taking the link straight back.
+          app.send(JSON.stringify({ type: "replaced" }));
           app.close();
         }
         app = socket;
@@ -214,6 +216,40 @@ server.registerTool(
         ]
       };
     })
+);
+
+server.registerTool(
+  "suggest_text",
+  {
+    title: "Suggest new text",
+    description:
+      "Suggests new text for existing text boxes in the open storyboard. Nothing changes until the user accepts a suggestion in OpenKoma's Claude list. Refer to text boxes by page and text box number, as read_page shows them. Give 1 to 3 options per text box (the user picks one) and a short reason. A new suggestion for a text box replaces an older pending one for it.",
+    inputSchema: {
+      label: z.string().optional().describe('What the user asked for, in a few words (for example "Funnier dialogue"). Groups the suggestions in the list.'),
+      suggestions: z
+        .array(
+          z.object({
+            page: z.string().describe("Page number (1 = first page) or page name."),
+            text_box: z.number().int().min(1).describe("Text box number on that page, as read_page shows it."),
+            options: z.array(z.string()).min(1).max(3).describe("1 to 3 new texts to choose from."),
+            reason: z.string().describe("Why this is better, in one short sentence.")
+          })
+        )
+        .min(1)
+    }
+  },
+  ({ label, suggestions }) => run(async () => asText(await askApp("suggest_text", { label, suggestions })))
+);
+
+server.registerTool(
+  "list_suggestions",
+  {
+    title: "List suggestions",
+    description:
+      "Lists Claude's suggestions in the open storyboard and what the user did with them: pending, accepted (and which option), or rejected. Use it to learn what the user likes before suggesting more. A pending suggestion can be 'outdated' (the user changed the text since) or 'gone' (the text box was deleted).",
+    annotations: { readOnlyHint: true }
+  },
+  () => run(async () => asText(await askApp("list_suggestions")))
 );
 
 await startListening();
