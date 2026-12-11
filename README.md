@@ -216,7 +216,9 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 3. **Untested features:** built, waiting for a test by hand.
 4. **Roadmap > Done:** tested and working, and described under "Features".
 
-Nothing right now. (Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
+1. **More Claude link tools:** today Claude cannot load image files, change font size, switch a page to webtoon mode, or make paths. Add tools for these.
+
+(Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
 
 ## Refined features
 
