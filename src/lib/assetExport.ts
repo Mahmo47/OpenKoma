@@ -120,7 +120,7 @@ export type ListedAsset = { name: string; count: number; pages: number[] };
 
 /**
  * Merges the names of all pages so each asset is listed once (names match without case and outer spaces),
- * in the order they first show up. Keeps how often each is used and on which pages.
+ * sorted A-Z (numbers in names count as numbers: "Door 2" before "Door 10"). Keeps how often each is used and on which pages.
  */
 export function groupAssetNames(entries: MissingAssetsByPage, pick: (entry: MissingAssetsByPage[number]) => string[]): ListedAsset[] {
   const byKey = new Map<string, ListedAsset>();
@@ -136,7 +136,7 @@ export function groupAssetNames(entries: MissingAssetsByPage, pick: (entry: Miss
       byKey.set(key, asset);
     }
   }
-  return [...byKey.values()];
+  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
 }
 
 /** "page 2", "pages 1, 4", or "pages 1-3, 6": runs of following pages are joined. */
