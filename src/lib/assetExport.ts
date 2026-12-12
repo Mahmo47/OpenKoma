@@ -115,7 +115,46 @@ function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** One section of the list: a title, a count line, and the names grouped by page. */
+/** One asset in the list: its name, how often it is used, and the pages it is on. */
+export type ListedAsset = { name: string; count: number; pages: number[] };
+
+/**
+ * Merges the names of all pages so each asset is listed once (names match without case and outer spaces),
+ * in the order they first show up. Keeps how often each is used and on which pages.
+ */
+export function groupAssetNames(entries: MissingAssetsByPage, pick: (entry: MissingAssetsByPage[number]) => string[]): ListedAsset[] {
+  const byKey = new Map<string, ListedAsset>();
+  for (const entry of entries) {
+    for (const rawName of pick(entry)) {
+      const name = rawName.trim();
+      const key = name.toLowerCase();
+      const asset = byKey.get(key) ?? { name, count: 0, pages: [] };
+      asset.count += 1;
+      if (!asset.pages.includes(entry.pageNumber)) {
+        asset.pages.push(entry.pageNumber);
+      }
+      byKey.set(key, asset);
+    }
+  }
+  return [...byKey.values()];
+}
+
+/** "page 2", "pages 1, 4", or "pages 1-3, 6": runs of following pages are joined. */
+function describePages(pages: number[]): string {
+  const sorted = [...pages].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let index = 0; index < sorted.length; index += 1) {
+    let end = index;
+    while (end + 1 < sorted.length && sorted[end + 1] === sorted[end] + 1) {
+      end += 1;
+    }
+    parts.push(end - index >= 2 ? `${sorted[index]}-${sorted[end]}` : sorted.slice(index, end + 1).join(", "));
+    index = end;
+  }
+  return `${sorted.length === 1 ? "page" : "pages"} ${parts.join(", ")}`;
+}
+
+/** One section of the list: a title, a count line, and each asset once, with how often it is used and its pages. */
 function buildSection(
   entries: MissingAssetsByPage,
   pick: (entry: MissingAssetsByPage[number]) => string[],
@@ -124,26 +163,23 @@ function buildSection(
   unit: number,
   isFirst: boolean
 ): ListLine[] {
-  const total = entries.reduce((sum, entry) => sum + pick(entry).length, 0);
-  if (total === 0) {
+  const assets = groupAssetNames(entries, pick);
+  if (assets.length === 0) {
     return [];
   }
   const lines: ListLine[] = [
     { text: title, size: unit * 1.6, bold: true, indent: 0, gapBefore: isFirst ? 0 : unit * 2.2 },
-    { text: summary(total), size: unit * 0.8, bold: false, indent: 0, gapBefore: unit * 0.4 }
+    { text: summary(assets.length), size: unit * 0.8, bold: false, indent: 0, gapBefore: unit * 0.4 }
   ];
-  for (const entry of entries) {
-    const names = pick(entry);
-    if (names.length === 0) {
-      continue;
-    }
-    const pageName = entry.pageName.trim();
-    // Pages keep their default name "Page N" unless renamed; only show a name that adds something.
-    const heading = pageName && pageName !== `Page ${entry.pageNumber}` ? `Page ${entry.pageNumber}: ${pageName}` : `Page ${entry.pageNumber}`;
-    lines.push({ text: heading, size: unit, bold: true, indent: 0, gapBefore: unit * 1.2 });
-    for (const name of names) {
-      lines.push({ text: `- ${name}`, size: unit * 0.85, bold: false, indent: unit, gapBefore: unit * 0.35 });
-    }
+  for (const asset of assets) {
+    const used = asset.count > 1 ? `${asset.count}x, ` : "";
+    lines.push({
+      text: `- ${asset.name} (${used}${describePages(asset.pages)})`,
+      size: unit * 0.85,
+      bold: false,
+      indent: unit,
+      gapBefore: unit * 0.5
+    });
   }
   return lines;
 }
@@ -186,7 +222,7 @@ function layoutListPages(lines: ListLine[], pageHeight: number, margin: number) 
 }
 
 /**
- * Adds one or more pages at the end of the PDF listing the missing assets, then the temporary images, by page.
+ * Adds one or more pages at the end of the PDF listing the missing assets, then the temporary images, each once with its pages.
  * Uses real text when the names fit the built-in PDF font; otherwise (for example Chinese or Japanese names)
  * the list is drawn as an image so every character shows up.
  */

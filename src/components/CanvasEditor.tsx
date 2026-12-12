@@ -33,6 +33,7 @@ import {
 import { drawPanelPath, getImageItemBox } from "../lib/panelRender";
 import {
   addMissingAssetsPages,
+  groupAssetNames,
   addPdfImageTooltips,
   collectAssetMarkers,
   collectTemporaryImageNames,
@@ -962,8 +963,9 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
           }
 
           const saved = doc ? await saveExportFile(doc.output("blob"), filename) : { inFolder: false, where: "Downloads" };
-          const assetCount = missingAssets.reduce((sum, entry) => sum + entry.missing.length, 0);
-          const temporaryCount = missingAssets.reduce((sum, entry) => sum + entry.temporary.length, 0);
+          // Each asset counts once, even when it is used several times.
+          const assetCount = groupAssetNames(missingAssets, (entry) => entry.missing).length;
+          const temporaryCount = groupAssetNames(missingAssets, (entry) => entry.temporary).length;
           const done = `${scope === "all" ? `Exported ${pages.length} pages as PDF (in page order)` : "PDF export complete"}${describeSaved(saved)}`;
           const listed = describeToDoCounts(assetCount, temporaryCount);
           setNotice(listed ? `${done}. Hover an image to see its name. ${listed} listed on the last page` : `${done}. Hover an image to see its name`);
