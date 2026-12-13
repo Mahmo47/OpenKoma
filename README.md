@@ -220,7 +220,7 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 2. **Subfolders:** assets will be stored in subfolders of the project folder, so the Folder tab should show and use them.
 3. **Collapsible folders:** fold folders open and shut in the Folder tab, for easier navigation.
 4. **Exports update the export folder:** exporting again updates the files already in the export folder instead of adding new ones.
-5. **OpenKoma as a website:** turn OpenKoma into a website.
+5. **Works offline and installs as an app (PWA):** the website works without internet and can be installed from the browser, like a normal app.
 
 (Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
 
@@ -248,6 +248,20 @@ Wishes from Claude agents that worked on storyboards in OpenKoma, sorted by how 
 ## Refined features
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
+
+### OpenKoma as a website
+
+Put the app online at https://mahmo47.github.io/OpenKoma/ (free on GitHub Pages), so it can be opened from any computer without installing anything. It stays the same browser app: projects and images stay on your computer and nothing is uploaded.
+
+- **How to use:** open https://mahmo47.github.io/OpenKoma/ in the browser. Every push to `panelcraft-polish` updates the website by itself.
+- **Setup:** turn on GitHub Pages for the repo (source: GitHub Actions) and let the existing workflow `.github/workflows/deploy-pages.yml` run on pushes to `panelcraft-polish` (and still by hand). The "Live demo" link at the top of the README then works.
+- **Claude link:** hidden completely on the website (no dot, no Claude tab or suggestions UI). It keeps working only when OpenKoma runs on your computer (`npm run dev`), because the Claude link only accepts pages from this computer, for safety.
+- **Other browsers:** in Firefox or Safari, where saving to a folder does not work, a small notice shows once: "Saving to a folder needs Chrome or Edge. Here, use Export > Project (JSON) to keep your work." It can be closed and stays closed (remembered in the browser).
+- **Exports:** PNG, PDF, and HTML work the same as locally (they download, or go into the open folder in Chrome and Edge).
+- **Saving:** no change to the project file.
+- **Defaults picked:** the website is detected by its address (not `localhost` or `127.0.0.1`). Builds use the existing `base: "./"` setting, so all files load from the `/OpenKoma/` address.
+- **Not included:** working offline and installing as an app (separate wanted feature), accounts or cloud saving, an own domain name.
+- **How to test:** push to `panelcraft-polish`, wait for the "Deploy GitHub Pages" action to finish, then open the website in Chrome: make a page, save it to a folder, export PNG, PDF, and HTML, and check there is no Claude dot. Open it in Firefox: the notice shows once and stays closed after a reload. Run `npm run dev` locally and check the Claude link still works there.
 
 ## Untested features
 
