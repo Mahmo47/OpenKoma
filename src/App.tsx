@@ -6,7 +6,23 @@ import ResizableColumns from "./components/ResizableColumns";
 import ShortcutsDialog from "./components/ShortcutsDialog";
 import Toolbar from "./components/Toolbar";
 import { startClaudeLink } from "./lib/claudeLink";
+import { isLocalSite } from "./lib/site";
+import { canWriteFolders } from "./lib/workspaceFolder";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "./lib/store";
+
+const FOLDER_NOTICE_STORAGE_KEY = "openkoma-folder-notice-closed";
+
+/** True when the website runs in a browser that cannot save into folders (Firefox, Safari) and the notice was not closed yet. */
+function shouldShowFolderNotice(): boolean {
+  if (isLocalSite() || canWriteFolders()) {
+    return false;
+  }
+  try {
+    return window.localStorage.getItem(FOLDER_NOTICE_STORAGE_KEY) !== "1";
+  } catch {
+    return true;
+  }
+}
 
 export default function App() {
   const project = useEditorStore((state) => state.project);
@@ -28,6 +44,15 @@ export default function App() {
   const activePageNumber = project.pages.findIndex((page) => page.id === project.activePageId) + 1;
   const [historyOpen, setHistoryOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [folderNoticeOpen, setFolderNoticeOpen] = useState(shouldShowFolderNotice);
+  const closeFolderNotice = useCallback(() => {
+    setFolderNoticeOpen(false);
+    try {
+      window.localStorage.setItem(FOLDER_NOTICE_STORAGE_KEY, "1");
+    } catch {
+      // Not important when storage is unavailable: the notice shows again next time.
+    }
+  }, []);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
 
@@ -268,6 +293,25 @@ export default function App() {
         </footer>
       </main>
       <ShortcutsDialog open={shortcutsOpen} onClose={closeShortcuts} />
+      {folderNoticeOpen ? (
+        <div
+          className="studio-surface fixed bottom-16 right-4 z-40 flex max-w-sm items-start gap-3 p-3 text-xs text-[var(--text-primary)]"
+          role="status"
+        >
+          <p>
+            Saving to a folder needs Chrome or Edge. Here, use <strong>Export &gt; Project file (JSON)</strong> to keep your work.
+          </p>
+          <button
+            type="button"
+            className="studio-subtle shrink-0 rounded-md px-2 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            onClick={closeFolderNotice}
+            title="Close this notice (it stays closed)"
+            aria-label="Close this notice"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

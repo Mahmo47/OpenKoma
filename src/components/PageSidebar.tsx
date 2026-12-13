@@ -5,6 +5,7 @@ import { shouldPreserveImageTransparency } from "../lib/imageFormat";
 import { getPanelRenderTransform } from "../lib/panelGeometry";
 import { drawPanelPath } from "../lib/panelRender";
 import { isChapter } from "../lib/chapter";
+import { isLocalSite } from "../lib/site";
 import { useEditorStore } from "../lib/store";
 import { getPendingSuggestions } from "../lib/suggestions";
 import BubbleShape from "./BubbleShape";
@@ -165,7 +166,10 @@ export default function PageSidebar() {
               ["folder", "Folder", "Show the project folder"],
               ["claude", "Claude", "Show Claude's suggestions"]
             ] as const
-          ).map(([mode, label, title]) => {
+          )
+            // The Claude tab only exists when OpenKoma runs on this computer (the Claude link does not work on the website).
+            .filter(([mode]) => mode !== "claude" || isLocalSite())
+            .map(([mode, label, title]) => {
             const active = sidebarMode === mode;
             return (
               <button

@@ -12,6 +12,7 @@ import {
   getSuggestionState,
   TextSuggestionInput
 } from "./suggestions";
+import { isLocalSite } from "./site";
 import { useEditorStore } from "./store";
 
 /**
@@ -58,9 +59,9 @@ type LinkRequest = { id: number; method: string; params?: Record<string, unknown
 
 let started = false;
 
-/** Starts connecting to the Claude MCP server. Safe to call more than once. */
+/** Starts connecting to the Claude MCP server. Safe to call more than once. Does nothing on the website (it only works locally). */
 export function startClaudeLink() {
-  if (started || typeof WebSocket === "undefined") {
+  if (started || typeof WebSocket === "undefined" || !isLocalSite()) {
     return;
   }
   started = true;

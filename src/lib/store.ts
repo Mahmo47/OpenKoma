@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import { applyPatch, compare, type Operation } from "fast-json-patch";
 import { uploadLocalImage } from "./imageImport";
+import { isLocalSite } from "./site";
 import {
   DEFAULT_BUBBLE_TEXT_COLOR,
   mergeRecentHexColors,
@@ -804,7 +805,8 @@ function persistSidebarMode(mode: SidebarMode) {
 function getInitialSidebarMode(): SidebarMode {
   try {
     const stored = window.localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY);
-    return stored === "folder" || stored === "claude" ? stored : "pages";
+    // The Claude tab only exists when the app runs on this computer.
+    return stored === "folder" || (stored === "claude" && isLocalSite()) ? stored : "pages";
   } catch {
     return "pages";
   }
