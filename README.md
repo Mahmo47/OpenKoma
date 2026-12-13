@@ -220,6 +220,7 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 2. **Subfolders:** assets will be stored in subfolders of the project folder, so the Folder tab should show and use them.
 3. **Collapsible folders:** fold folders open and shut in the Folder tab, for easier navigation.
 4. **Exports update the export folder:** exporting again updates the files already in the export folder instead of adding new ones.
+5. **OpenKoma as a website:** turn OpenKoma into a website.
 
 (Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
 
