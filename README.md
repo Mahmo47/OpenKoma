@@ -217,10 +217,8 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 4. **Roadmap > Done:** tested and working, and described under "Features".
 
 1. **More Claude link tools:** today Claude cannot load image files, change font size, switch a page to webtoon mode, or make paths. Add tools for these.
-2. **Subfolders:** assets will be stored in subfolders of the project folder, so the Folder tab should show and use them.
-3. **Collapsible folders:** fold folders open and shut in the Folder tab, for easier navigation.
-4. **Exports update the export folder:** exporting again updates the files already in the export folder instead of adding new ones.
-5. **Works offline and installs as an app (PWA):** the website works without internet and can be installed from the browser, like a normal app.
+2. **Exports update the export folder:** exporting again updates the files already in the export folder instead of adding new ones.
+3. **Works offline and installs as an app (PWA):** the website works without internet and can be installed from the browser, like a normal app.
 
 (Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
 
@@ -248,6 +246,19 @@ Wishes from Claude agents that worked on storyboards in OpenKoma, sorted by how 
 ## Refined features
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
+
+### Subfolders and collapsible folders
+
+The Folder tab shows the project folder's real folder structure, so game assets kept in subfolders (characters, backgrounds, ...) are easy to find. Folders and sections fold open and shut. Both parts are built together in one go.
+
+- **How to use:** in the Folder tab, the Assets section shows a tree: a row per subfolder, like "▸ characters (12)". Click it to open it: its images show as the usual preview grid, with its own subfolders as rows above them. Click again to shut it. Click an image to add it to the selected panel or the page, as today.
+- **Sections:** the titles Projects, Assets, and Export/ get the same arrow and fold open and shut too.
+- **Start state:** every subfolder starts shut each time a folder is opened or read again. The three sections start open.
+- **Limits:** subfolders are read up to 8 levels deep and up to 3000 images (today 4 levels and 500). Previews load only when their folder is opened, so big asset folders stay fast.
+- **Saving:** nothing changes in the project file. Images added from a subfolder work as today.
+- **Defaults picked:** images at the top of the project folder show directly under Assets, above the subfolder rows' contents. Folders first, then images, both sorted A-Z (numbers count as numbers). The count in a folder row includes the images in its subfolders. Folders without any images are left out, as are hidden folders (starting with ".") and `node_modules`. The Export folder is not part of Assets. Works the same in Firefox and Safari (read-only folders).
+- **Not included:** projects or exports in subfolders, searching or filtering assets, moving or renaming files, remembering which folders were open.
+- **How to test:** make a project folder with images at the top and in nested subfolders (some more than 4 levels deep). Open it in the Folder tab: all subfolders are shut, the counts are right, opening a folder shows its previews and deeper folders, and clicking an image adds it. Fold the three sections. Press ↻ (read again): subfolders are shut again. Try a folder with many images and check it stays fast.
 
 ## Untested features
 
