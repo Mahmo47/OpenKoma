@@ -217,8 +217,7 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 4. **Roadmap > Done:** tested and working, and described under "Features".
 
 1. **More Claude link tools:** today Claude cannot load image files, change font size, switch a page to webtoon mode, or make paths. Add tools for these.
-2. **Exports update the export folder:** exporting again updates the files already in the export folder instead of adding new ones.
-3. **Works offline and installs as an app (PWA):** the website works without internet and can be installed from the browser, like a normal app.
+2. **Works offline and installs as an app (PWA):** the website works without internet and can be installed from the browser, like a normal app.
 
 (Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
 
@@ -246,6 +245,21 @@ Wishes from Claude agents that worked on storyboards in OpenKoma, sorted by how 
 ## Refined features
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
+
+### Exports update the export folder
+
+Exports get fixed file names instead of a timestamp, so exporting again replaces the files in the `Export/` folder. The game repo can then point at the same files and always gets the newest storyboard.
+
+- **How to use:** export as today. When a folder is open, files with the same name in `Export/` are replaced without asking. The message says what happened, for example "Updated 3 files and added 1 in Export".
+- **File names:** named after the project and the page name:
+  - PNG: `Project_Intro.png`, one per page (also for the current page only). Chapter slices: `Project_Intro_part_01.png`.
+  - PDF and HTML: all pages give `Project.pdf` / `Project.html`, the current page only gives `Project_Intro.pdf` / `Project_Intro.html`.
+  - Project file (JSON): `Project.json`.
+- **Exports:** the pictures and pages themselves do not change, only their file names.
+- **Saving:** nothing changes in the project file.
+- **Defaults picked:** a page without its own name uses its default name ("Page 2"). Two pages with the same name: the later one gets "_2", "_3", ... added. Letters of any language, numbers, "-" and "_" are kept, spaces and other signs become "_". Without an open folder (or in Firefox and Safari) exports are downloaded as today, and the browser may add "(1)" to the name.
+- **Not included:** deleting old files. Files the new export does not make (for example a deleted or renamed page) and the old timestamped exports stay in `Export/`, so clean them up by hand. No question before replacing.
+- **How to test:** open a folder, export PNG (all pages), PDF, and HTML twice: `Export/` has the same files, updated, not new ones. Export the current page as PNG on two different pages: two files. Rename a page and export: a new file next to the old one. Give two pages the same name: "_2" is added. Export with no folder open: downloads as before.
 
 ## Untested features
 
