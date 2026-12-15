@@ -9,8 +9,9 @@
 export const EXPORT_FOLDER_NAME = "Export";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif"]);
-const MAX_ASSET_DEPTH = 4;
-const MAX_ASSETS = 500;
+/** How many levels of subfolders are read for assets, and how many images at most. */
+const MAX_ASSET_DEPTH = 8;
+const MAX_ASSETS = 3000;
 
 /** A file in the project folder. `path` is relative to the folder, with "/" between parts. */
 export type FolderFile = {
@@ -147,6 +148,48 @@ async function walkDirectory(
       await walkDirectory(entry as FileSystemDirectoryHandle, path, depth + 1, visit);
     }
   }
+}
+
+/** A folder in the Assets tree: its subfolders and images (both A-Z), and how many images it holds in all. */
+export type AssetFolder = {
+  name: string;
+  /** Path from the project folder, with "/" between parts ("" for the project folder itself). */
+  path: string;
+  folders: AssetFolder[];
+  images: FolderFile[];
+  /** Images in this folder and all its subfolders. */
+  count: number;
+};
+
+/**
+ * Groups the asset images by their folders. Only folders that hold images (directly or deeper) show up,
+ * so empty folders are left out. Folders and images are sorted A-Z, numbers counting as numbers.
+ */
+export function buildAssetTree(assets: FolderFile[]): AssetFolder {
+  const root: AssetFolder = { name: "", path: "", folders: [], images: [], count: 0 };
+  for (const asset of assets) {
+    const parts = asset.path.split("/");
+    let folder = root;
+    folder.count += 1;
+    for (const part of parts.slice(0, -1)) {
+      const path = folder.path ? `${folder.path}/${part}` : part;
+      let child = folder.folders.find((entry) => entry.name === part);
+      if (!child) {
+        child = { name: part, path, folders: [], images: [], count: 0 };
+        folder.folders.push(child);
+      }
+      child.count += 1;
+      folder = child;
+    }
+    folder.images.push(asset);
+  }
+  const sortFolder = (folder: AssetFolder) => {
+    folder.folders.sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }));
+    folder.images.sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }));
+    folder.folders.forEach(sortFolder);
+  };
+  sortFolder(root);
+  return root;
 }
 
 /** Reads what is in the folder: projects, image assets, and exports. */

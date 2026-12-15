@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useMemo, useState } from "react";
 import { useEditorStore } from "../lib/store";
 import {
+  AssetFolder,
+  buildAssetTree,
   canWriteFolders,
   EXPORT_FOLDER_NAME,
   FolderFile,
@@ -15,7 +17,7 @@ const rowClass =
   "flex w-full items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-50";
 const sectionTitleClass = "px-1 text-[11px] uppercase tracking-[0.14em] text-[var(--text-secondary)]";
 
-type AssetPreview = FolderFile & { url: string };
+type SectionKey = "projects" | "assets" | "exports";
 
 function formatDate(time?: number) {
   return time ? new Date(time).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }) : "";
@@ -26,6 +28,119 @@ async function openInNewTab(file: FolderFile) {
   const url = URL.createObjectURL(await file.getFile());
   window.open(url, "_blank", "noopener");
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** One image in the Assets grid. Its preview is made only while it is shown (inside an open folder), so big folders stay fast. */
+function AssetPreviewButton({ asset, disabled, onAdd }: { asset: FolderFile; disabled: boolean; onAdd: (asset: FolderFile) => void }) {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let canceled = false;
+    let made: string | null = null;
+    void asset
+      .getFile()
+      .then((file) => {
+        if (!canceled) {
+          made = URL.createObjectURL(file);
+          setUrl(made);
+        }
+      })
+      .catch(() => {
+        // A file that vanished since the listing: the button stays without a preview.
+      });
+    return () => {
+      canceled = true;
+      if (made) {
+        URL.revokeObjectURL(made);
+      }
+    };
+  }, [asset]);
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      className="group flex flex-col gap-1 rounded-lg border border-[var(--line-soft)] bg-[var(--panel-1)] p-1 text-left hover:border-[var(--accent)] disabled:opacity-50"
+      onClick={() => onAdd(asset)}
+      title={asset.path}
+    >
+      <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-md bg-[repeating-conic-gradient(#d6dbe3_0_25%,#f4f6f9_0_50%)] bg-[length:12px_12px]">
+        {url ? <img src={url} alt={asset.name} decoding="async" className="max-h-full max-w-full object-contain" /> : null}
+      </span>
+      <span className="truncate text-[10px] text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">{asset.name}</span>
+    </button>
+  );
+}
+
+/** A small ▸ / ▾ arrow for things that fold open and shut. */
+function FoldArrow({ open }: { open: boolean }) {
+  return (
+    <span className="inline-block w-3 shrink-0 text-center text-[10px] text-[var(--text-secondary)]" aria-hidden="true">
+      {open ? "▾" : "▸"}
+    </span>
+  );
+}
+
+/** A section title (Projects, Assets, Export/) that folds its section open and shut. */
+function SectionTitle({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
+  return (
+    <h4>
+      <button type="button" className={`${sectionTitleClass} flex w-full items-center gap-1 text-left hover:text-[var(--text-primary)]`} onClick={onToggle} aria-expanded={open}>
+        <FoldArrow open={open} />
+        {children}
+      </button>
+    </h4>
+  );
+}
+
+/** The contents of an asset folder: its subfolders as rows that fold open, then its images as a grid. */
+function AssetFolderContents({
+  folder,
+  openFolders,
+  onToggleFolder,
+  disabled,
+  onAdd
+}: {
+  folder: AssetFolder;
+  openFolders: Set<string>;
+  onToggleFolder: (path: string) => void;
+  disabled: boolean;
+  onAdd: (asset: FolderFile) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      {folder.folders.map((child) => {
+        const open = openFolders.has(child.path);
+        return (
+          <div key={child.path} className="space-y-1.5">
+            <button
+              type="button"
+              className={`${rowClass} border-[var(--line-soft)] bg-[var(--panel-1)] text-[var(--text-primary)] hover:border-[var(--line-strong)]`}
+              onClick={() => onToggleFolder(child.path)}
+              aria-expanded={open}
+              title={open ? `Shut ${child.path}` : `Open ${child.path}`}
+            >
+              <FoldArrow open={open} />
+              <span className="min-w-0 flex-1 truncate">📁 {child.name}</span>
+              <span className="text-[10px] text-[var(--text-secondary)]">{child.count}</span>
+            </button>
+            {open ? (
+              <div className="ml-2 border-l border-[var(--line-soft)] pl-2">
+                <AssetFolderContents folder={child} openFolders={openFolders} onToggleFolder={onToggleFolder} disabled={disabled} onAdd={onAdd} />
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+      {folder.images.length > 0 ? (
+        <div className="grid grid-cols-3 gap-1.5">
+          {folder.images.map((asset) => (
+            <AssetPreviewButton key={asset.path} asset={asset} disabled={disabled} onAdd={onAdd} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 /** The sidebar's Folder view: the open project folder with its projects, image assets, and exports. */
@@ -45,9 +160,31 @@ export default function FolderPanel() {
   const setNotice = useEditorStore((state) => state.setNotice);
 
   const [listing, setListing] = useState<FolderListing | null>(null);
-  const [assets, setAssets] = useState<AssetPreview[]>([]);
   const [reading, setReading] = useState(false);
   const [remembered, setRemembered] = useState<RememberedFolder | undefined>();
+  // Asset subfolders that are open (by path). All start shut; reading the folder again keeps them.
+  const [openFolders, setOpenFolders] = useState<Set<string>>(() => new Set());
+  const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({ projects: true, assets: true, exports: true });
+  const assetTree = useMemo(() => buildAssetTree(listing?.assets ?? []), [listing]);
+  const assetCount = assetTree.count;
+
+  const toggleFolder = (path: string) => {
+    setOpenFolders((current) => {
+      const next = new Set(current);
+      if (next.has(path)) {
+        next.delete(path);
+      } else {
+        next.add(path);
+      }
+      return next;
+    });
+  };
+  const toggleSection = (key: SectionKey) => setOpenSections((current) => ({ ...current, [key]: !current[key] }));
+
+  // Another folder opened: every subfolder starts shut.
+  useEffect(() => {
+    setOpenFolders(new Set());
+  }, [folder]);
 
   // Images go into the selected panel (or the panel of the selected image), otherwise onto the page.
   const targetPanelId = selection?.kind === "panel" ? selection.id : selection?.kind === "image" ? selection.panelId : undefined;
@@ -62,28 +199,15 @@ export default function FolderPanel() {
   useEffect(() => {
     if (!folder) {
       setListing(null);
-      setAssets([]);
       return;
     }
     let canceled = false;
-    const urls: string[] = [];
     setReading(true);
     void (async () => {
       try {
         const next = await listWorkspaceFolder(folder);
-        const previews: AssetPreview[] = [];
-        for (const asset of next.assets) {
-          try {
-            const url = URL.createObjectURL(await asset.getFile());
-            urls.push(url);
-            previews.push({ ...asset, url });
-          } catch {
-            // A file that vanished since the listing; skip it.
-          }
-        }
         if (!canceled) {
           setListing(next);
-          setAssets(previews);
         }
       } catch (error) {
         if (!canceled) {
@@ -97,11 +221,10 @@ export default function FolderPanel() {
     })();
     return () => {
       canceled = true;
-      urls.forEach((url) => URL.revokeObjectURL(url));
     };
   }, [folder, folderRevision, setNotice]);
 
-  const addAsset = async (asset: AssetPreview) => {
+  const addAsset = async (asset: FolderFile) => {
     const file = await asset.getFile();
     if (targetPanelId) {
       await importLocalImagesToPanel(targetPanelId, [file]);
@@ -161,13 +284,15 @@ export default function FolderPanel() {
         ) : null}
 
         <section className="space-y-1.5">
-          <h4 className={sectionTitleClass}>Projects ({listing?.projects.length ?? 0})</h4>
-          {listing && listing.projects.length === 0 ? (
+          <SectionTitle open={openSections.projects} onToggle={() => toggleSection("projects")}>
+            Projects ({listing?.projects.length ?? 0})
+          </SectionTitle>
+          {openSections.projects && listing && listing.projects.length === 0 ? (
             <p className="px-1 text-[11px] text-[var(--text-secondary)]">
               No project files yet.{readOnly ? "" : " Save Project saves the current project here."}
             </p>
           ) : null}
-          {listing?.projects.map((file) => {
+          {(openSections.projects ? listing?.projects ?? [] : []).map((file) => {
             const isOpen = file.name === currentFileName;
             return (
               <button
@@ -194,44 +319,40 @@ export default function FolderPanel() {
         </section>
 
         <section className="space-y-1.5">
-          <h4 className={sectionTitleClass}>Assets ({assets.length})</h4>
-          {listing && assets.length === 0 ? (
-            <p className="px-1 text-[11px] text-[var(--text-secondary)]">No image files in this folder.</p>
-          ) : null}
-          {assets.length > 0 ? (
-            <p className="px-1 text-[11px] text-[var(--text-secondary)]">
-              Click an image to add it to {targetPanelId ? "the selected panel" : "the page"}.
-            </p>
-          ) : null}
-          <div className="grid grid-cols-3 gap-1.5">
-            {assets.map((asset) => (
-              <button
-                key={asset.path}
-                type="button"
+          <SectionTitle open={openSections.assets} onToggle={() => toggleSection("assets")}>
+            Assets ({assetCount})
+          </SectionTitle>
+          {openSections.assets ? (
+            <>
+              {listing && assetCount === 0 ? (
+                <p className="px-1 text-[11px] text-[var(--text-secondary)]">No image files in this folder.</p>
+              ) : null}
+              {assetCount > 0 ? (
+                <p className="px-1 text-[11px] text-[var(--text-secondary)]">
+                  Click an image to add it to {targetPanelId ? "the selected panel" : "the page"}.
+                </p>
+              ) : null}
+              <AssetFolderContents
+                folder={assetTree}
+                openFolders={openFolders}
+                onToggleFolder={toggleFolder}
                 disabled={uploading}
-                className="group flex flex-col gap-1 rounded-lg border border-[var(--line-soft)] bg-[var(--panel-1)] p-1 text-left hover:border-[var(--accent)] disabled:opacity-50"
-                onClick={() => void addAsset(asset)}
-                title={asset.path}
-              >
-                <span className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-md bg-[repeating-conic-gradient(#d6dbe3_0_25%,#f4f6f9_0_50%)] bg-[length:12px_12px]">
-                  <img src={asset.url} alt={asset.name} loading="lazy" decoding="async" className="max-h-full max-w-full object-contain" />
-                </span>
-                <span className="truncate text-[10px] text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]">{asset.name}</span>
-              </button>
-            ))}
-          </div>
+                onAdd={(asset) => void addAsset(asset)}
+              />
+            </>
+          ) : null}
         </section>
 
         <section className="space-y-1.5">
-          <h4 className={sectionTitleClass}>
+          <SectionTitle open={openSections.exports} onToggle={() => toggleSection("exports")}>
             {EXPORT_FOLDER_NAME}/ ({listing?.exports.length ?? 0})
-          </h4>
-          {listing && listing.exports.length === 0 ? (
+          </SectionTitle>
+          {openSections.exports && listing && listing.exports.length === 0 ? (
             <p className="px-1 text-[11px] text-[var(--text-secondary)]">
               {readOnly ? "No exports yet." : "No exports yet. PNG, PDF, HTML, and JSON exports are saved here."}
             </p>
           ) : null}
-          {listing?.exports.map((file) => (
+          {(openSections.exports ? listing?.exports ?? [] : []).map((file) => (
             <button
               key={file.path}
               type="button"
