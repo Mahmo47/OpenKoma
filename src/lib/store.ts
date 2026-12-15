@@ -774,22 +774,45 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Where an export file went: the folder's Export subfolder (and whether it replaced a file there) or Downloads. */
+export type SavedExport = { inFolder: boolean; where: string; replaced: boolean };
+
 /**
- * Saves an export file: into the open folder's Export subfolder when the browser can write there, otherwise as a download.
- * Returns where it went, for the message ("Export/name.pdf" or "Downloads").
+ * Saves an export file: into the open folder's Export subfolder when the browser can write there (a file with the
+ * same name is replaced), otherwise as a download. Returns where it went, for the message.
  */
-export async function saveExportFile(blob: Blob, filename: string): Promise<{ inFolder: boolean; where: string }> {
+export async function saveExportFile(blob: Blob, filename: string): Promise<SavedExport> {
   const folder = useEditorStore.getState().workspaceFolder;
   try {
-    if (await writeExportFile(folder, filename, blob)) {
+    const written = await writeExportFile(folder, filename, blob);
+    if (written) {
       useEditorStore.setState((state) => ({ folderRevision: state.folderRevision + 1 }));
-      return { inFolder: true, where: `${folder?.name}/Export` };
+      return { inFolder: true, where: `${folder?.name}/Export`, replaced: written === "updated" };
     }
   } catch (error) {
     console.warn("Could not write the export into the folder; downloading it instead", error);
   }
   triggerBlobDownload(blob, filename);
-  return { inFolder: false, where: "Downloads" };
+  return { inFolder: false, where: "Downloads", replaced: false };
+}
+
+/** " (updated 3 files and added 1 in game/Export)" for export messages; empty when the files were downloaded. */
+export function describeSavedExports(results: SavedExport[]): string {
+  const inFolder = results.filter((entry) => entry.inFolder);
+  if (inFolder.length === 0) {
+    return "";
+  }
+  const updated = inFolder.filter((entry) => entry.replaced).length;
+  const added = inFolder.length - updated;
+  const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
+  const parts = [];
+  if (updated > 0) {
+    parts.push(`updated ${files(updated)}`);
+  }
+  if (added > 0) {
+    parts.push(updated > 0 ? `added ${added}` : `added ${files(added)}`);
+  }
+  return ` (${parts.join(" and ")} in ${inFolder[0].where})`;
 }
 
 const SIDEBAR_MODE_STORAGE_KEY = "openkoma-sidebar-mode";
@@ -3897,7 +3920,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
       const filename = createProjectDownloadFilename(state.project.name);
       const saved = await saveExportFile(new Blob([JSON.stringify(materialized.document, null, 2)], { type: "application/json" }), filename);
-      get().setNotice(saved.inFolder ? `Project JSON saved to ${saved.where}/${filename}` : `Project JSON downloaded: ${filename}`);
+      get().setNotice(
+        saved.inFolder
+          ? `Project JSON ${saved.replaced ? "updated in" : "saved to"} ${saved.where}/${filename}`
+          : `Project JSON downloaded: ${filename}`
+      );
     } catch (error) {
       get().setNotice(error instanceof Error ? error.message : "Project JSON export failed");
     } finally {

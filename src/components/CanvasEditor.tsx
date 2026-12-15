@@ -55,7 +55,8 @@ import {
   isChapter
 } from "../lib/chapter";
 import { PagePictureProvider, setPagePictureProvider } from "../lib/claudeLink";
-import { getActivePage, getLayoutPreview, saveExportFile, useEditorStore } from "../lib/store";
+import { describeSavedExports, getActivePage, getLayoutPreview, saveExportFile, SavedExport, useEditorStore } from "../lib/store";
+import { getExportFileName } from "../lib/exportNames";
 import BubbleShape from "./BubbleShape";
 import ImageItemNode, { PanelImages } from "./ImageItemNode";
 
@@ -85,12 +86,6 @@ const ALL_TRANSFORMER_ANCHORS: string[] = [
 ];
 const BUBBLE_TRANSFORMER_ANCHORS: string[] = ["top-center", "middle-left", "middle-right", "bottom-center"];
 
-function formatFilename(projectName: string, ext: "png" | "pdf" | "html") {
-  const safe = projectName.trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "_") || "openkoma";
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return `${safe}_${stamp}.${ext}`;
-}
-
 /** "2 missing assets and 1 temporary image" (empty when there are none), for export messages. */
 function describeToDoCounts(missing: number, temporary: number) {
   const parts = [];
@@ -104,10 +99,6 @@ function describeToDoCounts(missing: number, temporary: number) {
 }
 
 /** End of an export message: where the file went (the folder's Export subfolder, or Downloads). */
-function describeSaved(saved: { inFolder: boolean; where: string }) {
-  return saved.inFolder ? ` (saved to ${saved.where})` : "";
-}
-
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 2;
 /** Space kept around the page when fitting it to the view (workspace padding plus a little air). */
@@ -798,7 +789,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
         const pages = scope === "all" ? project.pages : [activePage];
         const originalPageId = project.activePageId;
         try {
-          let saved = { inFolder: false, where: "Downloads" };
+          const saved: SavedExport[] = [];
           for (let index = 0; index < pages.length; index += 1) {
             const page = pages[index];
             if (useEditorStore.getState().project.activePageId !== page.id) {
@@ -814,13 +805,12 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             for (let part = 0; part < slices.length; part += 1) {
               const slice = slices[part];
               const dataUrl = await captureStageDataUrl(exportWidth, slice.height, slice.y);
-              const pageSuffix = scope === "all" ? `_page_${String(index + 1).padStart(2, "0")}` : "";
-              const partSuffix = slices.length > 1 ? `_part_${String(part + 1).padStart(2, "0")}` : "";
+              // Fixed names (project and page name), so exporting again replaces the files in the Export folder.
               const blob = await (await fetch(dataUrl)).blob();
-              saved = await saveExportFile(blob, formatFilename(`${project.name}${pageSuffix}${partSuffix}`, "png"));
+              saved.push(await saveExportFile(blob, getExportFileName(project, "png", page, slices.length > 1 ? part + 1 : undefined)));
             }
           }
-          setNotice(`${scope === "all" ? `Exported ${pages.length} PNG pages` : "PNG export complete"}${describeSaved(saved)}`);
+          setNotice(`${scope === "all" ? `Exported ${pages.length} PNG pages` : "PNG export complete"}${describeSavedExports(saved)}`);
         } catch (error) {
           const message = error instanceof Error ? error.message : "PNG export failed";
           setNotice(message);
@@ -866,8 +856,8 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             });
           }
           const html = renderHtmlDocument(project.name, renderedPages);
-          const saved = await saveExportFile(new Blob([html], { type: "text/html;charset=utf-8" }), formatFilename(project.name, "html"));
-          const done = `${scope === "all" ? `Exported ${renderedPages.length} pages as standalone HTML` : "Standalone HTML export complete"}${describeSaved(saved)}`;
+          const saved = await saveExportFile(new Blob([html], { type: "text/html;charset=utf-8" }), getExportFileName(project, "html", scope === "all" ? undefined : activePage));
+          const done = `${scope === "all" ? `Exported ${renderedPages.length} pages as standalone HTML` : "Standalone HTML export complete"}${describeSavedExports([saved])}`;
           const listed = describeToDoCounts(assetCount, temporaryCount);
           setNotice(`${done}. Hover an image to see its name${listed ? ` (${listed})` : ""}`);
         } catch (error) {
@@ -891,7 +881,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
         const originalPageId = project.activePageId;
 
         try {
-          const filename = formatFilename(project.name, "pdf");
+          const filename = getExportFileName(project, "pdf", scope === "all" ? undefined : activePage);
           const pdf = await import("jspdf");
           const { jsPDF } = pdf;
           const missingAssets: MissingAssetsByPage = [];
@@ -962,11 +952,11 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             addMissingAssetsPages(doc, missingAssets, getLaneWidth(pages[0]), getPageSlices(pages[0])[0].height);
           }
 
-          const saved = doc ? await saveExportFile(doc.output("blob"), filename) : { inFolder: false, where: "Downloads" };
+          const saved = doc ? await saveExportFile(doc.output("blob"), filename) : { inFolder: false, where: "Downloads", replaced: false };
           // Each asset counts once, even when it is used several times.
           const assetCount = groupAssetNames(missingAssets, (entry) => entry.missing).length;
           const temporaryCount = groupAssetNames(missingAssets, (entry) => entry.temporary).length;
-          const done = `${scope === "all" ? `Exported ${pages.length} pages as PDF (in page order)` : "PDF export complete"}${describeSaved(saved)}`;
+          const done = `${scope === "all" ? `Exported ${pages.length} pages as PDF (in page order)` : "PDF export complete"}${describeSavedExports([saved])}`;
           const listed = describeToDoCounts(assetCount, temporaryCount);
           setNotice(listed ? `${done}. Hover an image to see its name. ${listed} listed on the last page` : `${done}. Hover an image to see its name`);
         } catch (error) {

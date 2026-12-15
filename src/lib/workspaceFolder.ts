@@ -251,17 +251,26 @@ export async function ensureFolderPermission(handle: FileSystemHandle, ask: bool
   return (await withPermission.requestPermission({ mode: "readwrite" })) === "granted";
 }
 
-/** Writes a file into the folder's Export subfolder (created if needed). Returns false when the folder is read-only. */
-export async function writeExportFile(folder: WorkspaceFolder | undefined, filename: string, blob: Blob): Promise<boolean> {
+/**
+ * Writes a file into the folder's Export subfolder (created if needed), replacing a file with the same name.
+ * Returns "updated" when it replaced one, "added" for a new file, and false when the folder is read-only.
+ */
+export async function writeExportFile(folder: WorkspaceFolder | undefined, filename: string, blob: Blob): Promise<"added" | "updated" | false> {
   if (!folder?.handle || !(await ensureFolderPermission(folder.handle, false))) {
     return false;
   }
   const exportFolder = await folder.handle.getDirectoryHandle(EXPORT_FOLDER_NAME, { create: true });
+  let existed = true;
+  try {
+    await exportFolder.getFileHandle(filename, { create: false });
+  } catch {
+    existed = false;
+  }
   const fileHandle = await exportFolder.getFileHandle(filename, { create: true });
   const writable = await fileHandle.createWritable();
   await writable.write(blob);
   await writable.close();
-  return true;
+  return existed ? "updated" : "added";
 }
 
 /** A file name in the folder that is not taken yet: "name.ext", "name (2).ext", ... */

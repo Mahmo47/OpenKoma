@@ -246,21 +246,6 @@ Wishes from Claude agents that worked on storyboards in OpenKoma, sorted by how 
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
 
-### Exports update the export folder
-
-Exports get fixed file names instead of a timestamp, so exporting again replaces the files in the `Export/` folder. The game repo can then point at the same files and always gets the newest storyboard.
-
-- **How to use:** export as today. When a folder is open, files with the same name in `Export/` are replaced without asking. The message says what happened, for example "Updated 3 files and added 1 in Export".
-- **File names:** named after the project and the page name:
-  - PNG: `Project_Intro.png`, one per page (also for the current page only). Chapter slices: `Project_Intro_part_01.png`.
-  - PDF and HTML: all pages give `Project.pdf` / `Project.html`, the current page only gives `Project_Intro.pdf` / `Project_Intro.html`.
-  - Project file (JSON): `Project.json`.
-- **Exports:** the pictures and pages themselves do not change, only their file names.
-- **Saving:** nothing changes in the project file.
-- **Defaults picked:** a page without its own name uses its default name ("Page 2"). Two pages with the same name: the later one gets "_2", "_3", ... added. Letters of any language, numbers, "-" and "_" are kept, spaces and other signs become "_". Without an open folder (or in Firefox and Safari) exports are downloaded as today, and the browser may add "(1)" to the name.
-- **Not included:** deleting old files. Files the new export does not make (for example a deleted or renamed page) and the old timestamped exports stay in `Export/`, so clean them up by hand. No question before replacing.
-- **How to test:** open a folder, export PNG (all pages), PDF, and HTML twice: `Export/` has the same files, updated, not new ones. Export the current page as PNG on two different pages: two files. Rename a page and export: a new file next to the old one. Give two pages the same name: "_2" is added. Export with no folder open: downloads as before.
-
 ## Untested features
 
 New features that still need a test by hand. A feature leaves this list once it has been tried and works; it then moves to "Roadmap > Done" and gets described under "Features".
@@ -276,3 +261,4 @@ New features that still need a test by hand. A feature leaves this list once it 
 - **Missing assets listed once:** on the PDF's last page, each missing asset (and each temporary image) now shows up once for the whole project, sorted A-Z, with how often it is used and its pages, for example "- Door (3x, pages 1-3, 5)". Names match even with different capital letters. Export a PDF where one asset is used several times, on one page and on several pages. Tested the merging with sample data; not tested yet: the PDF page itself
 - **OpenKoma as a website:** open https://mahmo47.github.io/OpenKoma/ (it updates by itself after every push to `main`). In Chrome: make a page, save it to a folder, export PNG, PDF, and HTML, and check there is no Claude dot and no Claude tab. In Firefox or Safari: a small notice says saving to a folder needs Chrome or Edge; close it and check it stays closed after a reload. Locally (`npm run dev`) the Claude link still works. Tested with a production build in a test browser on a non-local address (no Claude link, notice once, PNG export) and locally (Claude link connects); not tested yet: the real website in Firefox or Safari, and saving to a folder there
 - **Subfolders and collapsible folders:** open a project folder with images in nested subfolders. In the Folder tab, Assets shows a row per subfolder, like "▸ characters (12)", all shut at first. Open one: its previews and deeper folders show (sorted A-Z, "guard 2" before "guard 10"). Click an image to add it, then Ctrl+Z. Fold Projects, Assets, and Export/. Save or press ↻: open folders stay open. Open another folder: all shut again. Limits are now 8 levels and 3000 images, and previews load only when their folder opens. Tested with a test folder in a test browser (read-only folder); not tested yet: a real folder in Chrome (folder picker), more than 4 levels deep there, and a very big asset folder
+- **Exports update the export folder:** exports now have fixed names from the project and page names instead of a timestamp: `Project_Intro.png` (one per page, chapter slices `_part_01`), `Project.pdf` / `Project.html` for all pages, `Project_Intro.pdf` / `.html` for the current page, and the project file stays `Project.openkoma.json`. With a folder open, export twice: the files in `Export/` are replaced, and the message says "updated 3 files" instead of "added". Two pages with the same name get "_2". Nothing is deleted: old timestamped exports and files of renamed or deleted pages stay. Tested in a test browser with a writable test folder (PNG, PDF, HTML, JSON, replacing, umlauts, same page names) and a download without a folder; not tested yet: a real folder picked in Chrome, and a long chapter (`_part_` names)
