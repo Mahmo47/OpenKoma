@@ -362,7 +362,7 @@ server.registerTool(
             rotation: z.number().optional(),
             text: z.string().optional(),
             shape: z.enum(["rect", "rounded", "circle"]).optional(),
-            tail_to: z.object({ x: z.number(), y: z.number(), width: z.number().optional() }).nullable().optional(),
+            tail_to: z.object({ x: z.number(), y: z.number(), width: z.number().optional().describe("How wide the tail is at the bubble (default 60).") }).nullable().optional(),
             font: z.string().optional().describe("Texts: font name."),
             direction: z.enum(["horizontal", "vertical"]).optional().describe("Texts: writing direction."),
             text_color: z.string().optional().describe('Texts: a color like "#1a2b3c".'),

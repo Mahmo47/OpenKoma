@@ -1006,7 +1006,7 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
           return;
         }
         const shape: BubbleType = raw.shape === "rect" || raw.shape === "circle" ? raw.shape : "rounded";
-        const tail = raw.tail_to && typeof raw.tail_to === "object" ? (raw.tail_to as { x?: unknown; y?: unknown }) : undefined;
+        const tail = raw.tail_to && typeof raw.tail_to === "object" ? (raw.tail_to as { x?: unknown; y?: unknown; width?: unknown }) : undefined;
         const tailX = num(tail?.x);
         const tailY = num(tail?.y);
         changes.push({
@@ -1017,7 +1017,12 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
           ...(num(raw.font_size) !== undefined ? { fontSize: Math.max(8, num(raw.font_size)!) } : {}),
           ...box,
           ...(tailX !== undefined && tailY !== undefined ? { tail: { x: tailX - box.x, y: tailY - box.y } } : {}),
-          style: textStyleOf(raw)
+          style: {
+            ...textStyleOf(raw),
+            ...(tailX !== undefined && tailY !== undefined && num(tail?.width) !== undefined
+              ? { tailTo: { x: tailX, y: tailY, width: Math.max(1, num(tail?.width)!) } }
+              : {})
+          }
         });
         return;
       }
