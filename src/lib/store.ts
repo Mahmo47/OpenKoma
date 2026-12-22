@@ -56,6 +56,7 @@ import {
   CHAPTER_MAX_HEIGHT,
   convertPage,
   createChapterPage,
+  fitChapter,
   fitChapterHeights,
   getChapterGraph,
   getLaneAt,
@@ -222,6 +223,11 @@ type EditorStore = {
   setImageCrop: (ref: ImageRef, crop: CropConfig) => void;
   resetImageCrop: (ref: ImageRef) => void;
 
+  /**
+   * Starts an empty project with one webtoon chapter (after asking about unsaved changes). The open folder stays open,
+   * and the first save makes a new file. Returns false when the user cancels.
+   */
+  newProject: () => boolean;
   saveProject: () => Promise<void>;
   saveProjectAs: () => Promise<void>;
   exportProjectJson: () => Promise<void>;
@@ -568,11 +574,11 @@ async function pickProjectJsonFile(): Promise<{ file: File; handle?: FileSystemF
 }
 
 /** Asks before replacing a project that has unsaved changes. True means go ahead. */
-function confirmReplaceUnsaved(get: EditorStoreGetter): boolean {
+function confirmReplaceUnsaved(get: EditorStoreGetter, question = "Open the other project anyway?"): boolean {
   if (!selectHasUnsavedChanges(get()) || typeof window === "undefined") {
     return true;
   }
-  return window.confirm("You have unsaved changes. Open the other project anyway? Your unsaved changes will be lost.");
+  return window.confirm(`You have unsaved changes. ${question} Your unsaved changes will be lost.`);
 }
 
 async function loadProjectJsonFromFile(set: EditorStoreSetter, get: EditorStoreGetter): Promise<void> {
@@ -3859,6 +3865,33 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   importImagesToPage: async (files) => {
     await importImageFiles(set, get, files, undefined);
+  },
+
+  newProject: () => {
+    if (!confirmReplaceUnsaved(get, "Start a new project anyway?")) {
+      get().setNotice("Your current project stays open");
+      return false;
+    }
+    revokeObjectUrls(get().transientObjectUrls);
+    const { page } = fitChapter(createChapterPage({ name: "Page 1", withPanel: true }));
+    const folder = get().workspaceFolder;
+    set((state) => ({
+      project: { ...createEmptyProject(), pages: [page], activePageId: page.id },
+      historyPast: [],
+      historyFuture: [],
+      savedHistoryMarker: getHistoryMarker([]),
+      selection: undefined,
+      previewSuggestion: undefined,
+      connectFromPanelId: undefined,
+      projectDirectoryHandle: undefined,
+      projectDirectoryName: undefined,
+      projectJsonFileHandle: undefined,
+      projectFileName: undefined,
+      assetRefMap: {},
+      transientObjectUrls: [],
+      ...withNotice(state, `New project started. Give it a name; Save Project saves it ${folder?.handle ? `into ${folder.name}` : "as a new project"}`)
+    }));
+    return true;
   },
 
   saveProject: async () => {

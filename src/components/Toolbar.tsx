@@ -4,6 +4,7 @@ import { getLaneWidth, isChapter } from "../lib/chapter";
 import { useClaudeLinkStore } from "../lib/claudeLink";
 import { isLocalSite } from "../lib/site";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "../lib/store";
+import { focusProjectName, PROJECT_NAME_FIELD_ID } from "../lib/projectNameField";
 import NumberInput from "./NumberInput";
 
 const inputClass = "studio-input h-9 px-3 text-sm";
@@ -87,6 +88,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   const exportProjectJson = useEditorStore((state) => state.exportProjectJson);
   const importProjectJson = useEditorStore((state) => state.importProjectJson);
   const loadProject = useEditorStore((state) => state.loadProject);
+  const newProject = useEditorStore((state) => state.newProject);
   const importLocalImagesToPanel = useEditorStore((state) => state.importLocalImagesToPanel);
   const importImagesToPage = useEditorStore((state) => state.importImagesToPage);
   const addPlaceholderImage = useEditorStore((state) => state.addPlaceholderImage);
@@ -247,6 +249,7 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
           </span>
         ) : null}
         <input
+          id={PROJECT_NAME_FIELD_ID}
           className={compactInputClass}
           value={project.name}
           onChange={(event) => setProjectName(event.target.value)}
@@ -315,6 +318,20 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
               className="studio-surface fixed z-50 flex w-64 flex-col gap-1 p-1.5 shadow-2xl"
               style={{ left: importMenuPosition.left, top: importMenuPosition.top }}
             >
+              <button
+                role="menuitem"
+                className={importMenuItemClass}
+                onClick={() =>
+                  runImport(() => {
+                    if (newProject()) {
+                      focusProjectName();
+                    }
+                  })
+                }
+                title="Start an empty project with one webtoon chapter"
+              >
+                New project
+              </button>
               <button role="menuitem" className={importMenuItemClass} onClick={() => runImport(() => void importProjectJson())}>
                 Import project (JSON)...
               </button>

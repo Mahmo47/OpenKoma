@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import { useEditorStore } from "../lib/store";
+import { focusProjectName } from "../lib/projectNameField";
 import {
   AssetFolder,
   buildAssetTree,
@@ -153,6 +154,7 @@ export default function FolderPanel() {
   const selection = useEditorStore((state) => state.selection);
   const loadProject = useEditorStore((state) => state.loadProject);
   const openFolderProject = useEditorStore((state) => state.openFolderProject);
+  const newProject = useEditorStore((state) => state.newProject);
   const reopenFolder = useEditorStore((state) => state.reopenFolder);
   const refreshFolder = useEditorStore((state) => state.refreshFolder);
   const importLocalImagesToPanel = useEditorStore((state) => state.importLocalImagesToPanel);
@@ -284,9 +286,26 @@ export default function FolderPanel() {
         ) : null}
 
         <section className="space-y-1.5">
-          <SectionTitle open={openSections.projects} onToggle={() => toggleSection("projects")}>
-            Projects ({listing?.projects.length ?? 0})
-          </SectionTitle>
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <SectionTitle open={openSections.projects} onToggle={() => toggleSection("projects")}>
+                Projects ({listing?.projects.length ?? 0})
+              </SectionTitle>
+            </div>
+            <button
+              className={buttonClass}
+              type="button"
+              disabled={loading}
+              onClick={() => {
+                if (newProject()) {
+                  focusProjectName();
+                }
+              }}
+              title="Start an empty project. The first Save Project adds it to this folder as a new file"
+            >
+              + New
+            </button>
+          </div>
           {openSections.projects && listing && listing.projects.length === 0 ? (
             <p className="px-1 text-[11px] text-[var(--text-secondary)]">
               No project files yet.{readOnly ? "" : " Save Project saves the current project here."}
