@@ -11,7 +11,7 @@ import {
   sanitizeRecentHexColors
 } from "./colors";
 import { shouldPreserveImageTransparency } from "./imageFormat";
-import { fitInside, getFillLayout, getImageItemBox, getPanelImageLayerLayout, getPanelImageLayout } from "./panelRender";
+import { fitInside, fitReplacementIntoBox, getFillLayout, getImageItemBox, getPanelImageLayerLayout, getPanelImageLayout } from "./panelRender";
 import { createPlaceholderImage, normalizePlaceholderName, renamePlaceholderImage } from "./placeholderImage";
 import {
   createReadOnlyDirectory,
@@ -1991,7 +1991,7 @@ function normalizeLoadedProject(loaded: LegacyProject): Project {
       name: (typeof loaded.name === "string" && loaded.name.trim()) || "Untitled Project",
       pages,
       activePageId,
-      suggestions: sanitizeSuggestions(loaded.suggestions)
+      suggestions: sanitizeSuggestions(loaded.suggestions, sanitizePanelImage)
     };
   }
 
@@ -2300,13 +2300,6 @@ function insertClonedItem(
     ...historyState,
     selection: item.kind === "panel" ? { kind: "panel", id: item.panel.id } : { kind: "bubble", id: item.bubble.id }
   };
-}
-
-/** The new picture fits inside the old one's box, centered on the same spot; rotation, flips, and opacity stay. */
-function fitReplacementIntoBox(item: ImageItem, panel: Panel | undefined, image: ImageItem["image"]): ImageItem {
-  const box = getImageItemBox(item, panel);
-  const fitted = fitInside(box, image.naturalWidth ?? box.width, image.naturalHeight ?? box.height);
-  return { ...item, image, ...fitted, fill: item.fill };
 }
 
 /** Finds the list an image lives in and the image itself. */
@@ -2696,7 +2689,15 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     set((state) => {
       const result = addLayoutSuggestionToProject(state.project, input);
       added = result.added;
-      return withHistory(state, result.project, "Claude suggested a layout change") ?? state;
+      const historyState = withHistory(state, result.project, "Claude suggested a layout change");
+      if (!historyState) {
+        return state;
+      }
+      // Pictures from the folder are object URLs; they are freed when another project opens.
+      const urls = input.changes.flatMap((change) =>
+        (change.op === "add_image" || change.op === "replace_image") && change.image ? [change.image.original] : []
+      );
+      return { ...historyState, transientObjectUrls: urls.reduce(appendTransientObjectUrl, state.transientObjectUrls) };
     });
     return added;
   },

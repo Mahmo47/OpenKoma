@@ -117,6 +117,13 @@ export function getFillLayout(panel: Panel, image: PanelImage): ImageBox | null 
   };
 }
 
+/** The new picture fits inside the old one's box, centered on the same spot; rotation, flips, and opacity stay. */
+export function fitReplacementIntoBox(item: ImageItem, panel: Panel | undefined, image: PanelImage): ImageItem {
+  const box = getImageItemBox(item, panel);
+  const fitted = fitInside(box, image.naturalWidth ?? box.width, image.naturalHeight ?? box.height);
+  return { ...item, image, ...fitted, fill: item.fill };
+}
+
 /** Size of an image scaled to fit inside a box (keeping proportions), centered in that box. */
 export function fitInside(
   box: { x: number; y: number; width: number; height: number },

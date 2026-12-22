@@ -223,6 +223,45 @@ server.registerTool(
 );
 
 server.registerTool(
+  "list_folder_images",
+  {
+    title: "List images in the project folder",
+    description:
+      "Lists the image files in the project folder open in OpenKoma (paths relative to the folder, subfolders included). Use the paths with folder_image_picture and with add_image and replace_image in suggest_layout.",
+    inputSchema: { search: z.string().optional().describe('Only images whose path contains this text (for example "guard" or "characters/").') },
+    annotations: { readOnlyHint: true }
+  },
+  ({ search }) => run(async () => asText(await askApp("list_folder_images", { search })))
+);
+
+server.registerTool(
+  "folder_image_picture",
+  {
+    title: "See an image from the project folder",
+    description: "Returns one image from the open project folder, to see what it shows before suggesting it, and its size in pixels.",
+    inputSchema: {
+      file: z.string().describe("Path of the image, as list_folder_images shows it."),
+      max_size: z.number().int().min(100).max(2000).optional().describe("Longest side of the picture in pixels (default 1000).")
+    },
+    annotations: { readOnlyHint: true }
+  },
+  ({ file, max_size }) =>
+    run(async () => {
+      const result = await askApp("folder_image_picture", { file, maxSide: max_size });
+      const match = /^data:(image\/[a-z]+);base64,(.*)$/s.exec(result.dataUrl ?? "");
+      if (!match) {
+        throw new Error("OpenKoma sent no picture.");
+      }
+      return {
+        content: [
+          { type: "text", text: `${result.file} (${result.width}x${result.height})` },
+          { type: "image", mimeType: match[1], data: match[2] }
+        ]
+      };
+    })
+);
+
+server.registerTool(
   "suggest_text",
   {
     title: "Suggest new text",
@@ -257,8 +296,10 @@ server.registerTool(
       "Suggests layout changes for one page of the open storyboard, or a new page. The user previews them (Before/After) and accepts or rejects them all together, so keep each suggestion to one idea.",
       "Read the page first (read_page, page_picture). Positions are page pixels from the top-left corner; images inside a panel use the panel's own coordinates. Panels, text boxes, and images are numbered as read_page shows them.",
       "Ops: add_panel (x, y, width, height, optional rotation and ref), update_panel (panel + any of x, y, width, height, rotation), remove_panel (panel; not allowed when it holds the user's art),",
-      "add_text (text, x, y, width, height, optional shape rect|rounded|circle and tail_to {x, y} = the page point the speech tail points at), update_text (text_box + any of x, y, width, height, text), remove_text (text_box),",
-      "add_placeholder (name of the missing art, x, y, width, height, optional panel), update_image (image, optional panel, + any of x, y, width, height, rotation), remove_placeholder (image, optional panel; only missing assets, never the user's art).",
+      "add_text (text, x, y, width, height, optional font_size (default 28), shape rect|rounded|circle, and tail_to {x, y} = the page point the speech tail points at), update_text (text_box + any of x, y, width, height, text, font_size), remove_text (text_box),",
+      "add_placeholder (name of the missing art, x, y, width, height, optional panel), update_image (image, optional panel, + any of x, y, width, height, rotation), remove_placeholder (image, optional panel; only missing assets, never the user's art),",
+      "add_image (file = a path from list_folder_images; with panel and no box it covers the panel, otherwise give x, y, width, height and it fits inside that box without stretching), replace_image (image, optional panel, file; only missing assets and temporary images, never the user's final art; place and size stay).",
+      "Set temporary: true on add_image or replace_image only when the picture is a stand-in, such as a rough sketch, that still has to be replaced by final art.",
       "If any change is invalid, nothing is suggested and the answer lists the problems."
     ].join(" "),
     inputSchema: {
@@ -284,7 +325,9 @@ server.registerTool(
               "remove_text",
               "add_placeholder",
               "update_image",
-              "remove_placeholder"
+              "remove_placeholder",
+              "add_image",
+              "replace_image"
             ]),
             ref: z.string().optional().describe("add_panel only: a name for the new panel, so later changes can put placeholders in it."),
             panel: panelRef.optional(),
@@ -298,7 +341,10 @@ server.registerTool(
             text: z.string().optional(),
             shape: z.enum(["rect", "rounded", "circle"]).optional(),
             tail_to: z.object({ x: z.number(), y: z.number() }).optional(),
-            name: z.string().optional()
+            name: z.string().optional(),
+            file: z.string().optional().describe("add_image and replace_image: path of an image in the project folder."),
+            font_size: z.number().min(8).optional().describe("add_text and update_text."),
+            temporary: z.boolean().optional().describe("add_image and replace_image: mark it as a stand-in to be replaced later.")
           })
         )
         .min(1)

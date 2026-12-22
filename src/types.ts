@@ -185,8 +185,13 @@ export type LayoutChange =
   | ({ op: "add_panel"; panelId: string; rotation?: number } & LayoutBox)
   | { op: "update_panel"; panelId: string; patch: Partial<LayoutBox & { rotation: number }>; before: LayoutBox & { rotation: number } }
   | { op: "remove_panel"; panelId: string; before: LayoutBox & { rotation: number } }
-  | ({ op: "add_text"; bubbleId: string; text: string; shape: BubbleType; tail?: { x: number; y: number } } & LayoutBox)
-  | { op: "update_text"; bubbleId: string; patch: Partial<LayoutBox & { text: string }>; before: LayoutBox & { text: string } }
+  | ({ op: "add_text"; bubbleId: string; text: string; shape: BubbleType; fontSize?: number; tail?: { x: number; y: number } } & LayoutBox)
+  | {
+      op: "update_text";
+      bubbleId: string;
+      patch: Partial<LayoutBox & { text: string; fontSize: number }>;
+      before: LayoutBox & { text: string; fontSize?: number };
+    }
   | { op: "remove_text"; bubbleId: string; before: LayoutBox & { text: string } }
   | ({ op: "add_placeholder"; imageId: string; name: string; panelId?: string } & LayoutBox)
   | {
@@ -196,7 +201,23 @@ export type LayoutChange =
       patch: Partial<LayoutBox & { rotation: number }>;
       before: LayoutBox & { rotation: number };
     }
-  | { op: "remove_placeholder"; imageId: string; panelId?: string; before: LayoutBox };
+  | { op: "remove_placeholder"; imageId: string; panelId?: string; before: LayoutBox }
+  /**
+   * A picture from the project folder. `fill`: it covers its panel, and the box is not used.
+   * `image` is dropped once the suggestion is accepted or rejected.
+   */
+  | ({ op: "add_image"; imageId: string; name: string; panelId?: string; image?: PanelImage; fill?: boolean; temporary?: boolean } & LayoutBox)
+  /** Swaps a missing asset or a temporary image for a picture from the project folder; place and size stay. */
+  | {
+      op: "replace_image";
+      imageId: string;
+      panelId?: string;
+      name: string;
+      oldName: string;
+      image?: PanelImage;
+      temporary?: boolean;
+      before: LayoutBox;
+    };
 
 /** Changes to one page's layout (or a new page), accepted or rejected as a whole. */
 export type LayoutSuggestion = ClaudeSuggestionBase & {

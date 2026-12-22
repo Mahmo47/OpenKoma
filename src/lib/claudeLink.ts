@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { v4 as uuidv4 } from "uuid";
-import type { Bubble, BubbleType, ImageItem, LayoutChange, Panel, Project, ProjectPage } from "../types";
+import type { Bubble, BubbleType, ImageItem, LayoutChange, Panel, PanelImage, Project, ProjectPage } from "../types";
 import { getChapterGraph, hasPaths, isChapter } from "./chapter";
+import { uploadLocalImage } from "./imageImport";
 import { RECT_PANEL_SHAPE } from "./panelGeometry";
 import {
   describeLayoutChanges,
@@ -10,10 +11,12 @@ import {
   getSuggestionPageIndex,
   getSuggestions,
   getSuggestionState,
+  isStandIn,
   TextSuggestionInput
 } from "./suggestions";
 import { isLocalSite } from "./site";
 import { useEditorStore } from "./store";
+import { FolderFile, listWorkspaceFolder } from "./workspaceFolder";
 
 /**
  * The live link to the Claude MCP server (`mcp/openkoma-mcp.mjs`), which Claude Code starts on this computer.
@@ -138,7 +141,11 @@ async function handleRequest(request: LinkRequest): Promise<unknown> {
     case "suggest_text":
       return suggestText(project, request.params);
     case "suggest_layout":
-      return suggestLayout(project, request.params);
+      return suggestLayoutWithImages(request.params);
+    case "list_folder_images":
+      return listFolderImages(request.params);
+    case "folder_image_picture":
+      return folderImagePicture(request.params);
     case "list_suggestions":
       return listSuggestions(project);
     default:
@@ -370,6 +377,126 @@ function listSuggestions(project: Project) {
   });
 }
 
+/* ---------- Images of the open project folder ---------- */
+
+const MAX_LISTED_IMAGES = 300;
+
+/** The images of the open project folder, the same ones as in the Folder tab. */
+async function getFolderImages(): Promise<{ folder: string; images: FolderFile[] }> {
+  const folder = useEditorStore.getState().workspaceFolder;
+  if (!folder) {
+    throw new Error("No project folder is open in OpenKoma. Ask the user to open one with Open Folder in the Folder tab.");
+  }
+  try {
+    return { folder: folder.name, images: (await listWorkspaceFolder(folder)).assets };
+  } catch (error) {
+    throw new Error(
+      `OpenKoma could not read the folder "${folder.name}" (${error instanceof Error ? error.message : String(error)}). Ask the user to open it again.`
+    );
+  }
+}
+
+async function listFolderImages(params: Record<string, unknown> | undefined) {
+  const { folder, images } = await getFolderImages();
+  const search = typeof params?.search === "string" ? params.search.trim().toLowerCase() : "";
+  const found = search ? images.filter((file) => file.path.toLowerCase().includes(search)) : images;
+  return {
+    folder,
+    found: found.length,
+    images: found.slice(0, MAX_LISTED_IMAGES).map((file) => file.path),
+    ...(found.length > MAX_LISTED_IMAGES ? { note: `Only the first ${MAX_LISTED_IMAGES} are listed. Use search to narrow it down.` } : {})
+  };
+}
+
+/** Finds a folder image by its path, or by its file name when only one image has that name. */
+function findFolderImage(images: FolderFile[], ref: unknown): FolderFile {
+  const text = String(ref ?? "").trim().replace(/^\.?\//, "");
+  const lower = text.toLowerCase();
+  const exact = images.find((file) => file.path === text);
+  if (exact) {
+    return exact;
+  }
+  const matches = [
+    images.filter((file) => file.path.toLowerCase() === lower),
+    images.filter((file) => file.name.toLowerCase() === lower)
+  ].find((list) => list.length > 0);
+  if (!matches) {
+    throw new Error(`no image "${text}" in the project folder (see list_folder_images)`);
+  }
+  if (matches.length > 1) {
+    throw new Error(`several images are named "${text}"; give the path: ${matches.slice(0, 5).map((file) => file.path).join(", ")}`);
+  }
+  return matches[0];
+}
+
+async function loadPicture(file: File) {
+  try {
+    return await uploadLocalImage(file);
+  } catch {
+    throw new Error(`"${file.name}" could not be read as a picture (the file may be damaged)`);
+  }
+}
+
+/** Shows one folder image to Claude, scaled down to `maxSide`. */
+async function folderImagePicture(params: Record<string, unknown> | undefined) {
+  const { images } = await getFolderImages();
+  const file = findFolderImage(images, params?.file);
+  const maxSide = Math.max(100, Math.min(Number(params?.maxSide) || 1000, 2000));
+  const loaded = await loadPicture(await file.getFile());
+  try {
+    const picture = new Image();
+    picture.src = loaded.url;
+    await picture.decode();
+    const width = loaded.naturalWidth || maxSide;
+    const height = loaded.naturalHeight || maxSide;
+    const scale = Math.min(1, maxSide / Math.max(width, height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext("2d")?.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    return { file: file.path, width: loaded.naturalWidth, height: loaded.naturalHeight, dataUrl: canvas.toDataURL("image/png") };
+  } finally {
+    URL.revokeObjectURL(loaded.url);
+  }
+}
+
+/** A picture loaded for a suggestion, or why it could not be loaded. */
+type LoadedPicture = { name: string; image: PanelImage } | { problem: string };
+
+/** Loads the folder images a layout suggestion uses, then makes the suggestion. */
+async function suggestLayoutWithImages(params: Record<string, unknown> | undefined) {
+  const files = new Set<string>();
+  for (const change of Array.isArray(params?.changes) ? (params.changes as (RawLayoutChange | null)[]) : []) {
+    if ((change?.op === "add_image" || change?.op === "replace_image") && typeof change.file === "string") {
+      files.add(change.file);
+    }
+  }
+  const pictures = new Map<string, LoadedPicture>();
+  if (files.size > 0) {
+    const { images } = await getFolderImages();
+    for (const ref of files) {
+      try {
+        const file = await findFolderImage(images, ref).getFile();
+        const { url, ...details } = await loadPicture(file);
+        pictures.set(ref, { name: file.name, image: { original: url, ...details } });
+      } catch (error) {
+        pictures.set(ref, { problem: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
+  try {
+    // Read the project now: the user may have changed it while the pictures loaded.
+    return suggestLayout(useEditorStore.getState().project, params, pictures);
+  } catch (error) {
+    for (const picture of pictures.values()) {
+      if ("image" in picture) {
+        URL.revokeObjectURL(picture.image.original);
+      }
+    }
+    throw error;
+  }
+}
+
 type RawLayoutChange = {
   op?: unknown;
   ref?: unknown;
@@ -385,6 +512,9 @@ type RawLayoutChange = {
   shape?: unknown;
   tail_to?: unknown;
   name?: unknown;
+  file?: unknown;
+  font_size?: unknown;
+  temporary?: unknown;
 };
 
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
@@ -394,7 +524,7 @@ const num = (value: unknown) => (typeof value === "number" && Number.isFinite(va
  * new panels can get a `ref` name that later changes use as their `panel`. Any problem refuses the whole suggestion,
  * because its changes depend on each other.
  */
-function suggestLayout(project: Project, params: Record<string, unknown> | undefined) {
+function suggestLayout(project: Project, params: Record<string, unknown> | undefined, pictures: Map<string, LoadedPicture>) {
   const { label, reason, page: pageRef, new_page: newPageRaw, changes: rawChanges } = (params ?? {}) as {
     label?: unknown;
     reason?: unknown;
@@ -430,6 +560,14 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
       return undefined;
     }
     return box as { x: number; y: number; width: number; height: number };
+  };
+  const pictureOf = (raw: RawLayoutChange, where: string) => {
+    const picture = typeof raw.file === "string" ? pictures.get(raw.file) : undefined;
+    if (!picture || "problem" in picture) {
+      problems.push(`${where}: ${picture ? picture.problem : "a file is needed (a path from list_folder_images)"}`);
+      return undefined;
+    }
+    return picture;
   };
   const patchOf = (raw: RawLayoutChange) => {
     const patch: Record<string, number> = {};
@@ -503,6 +641,7 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
           bubbleId: uuidv4(),
           text: raw.text,
           shape,
+          ...(num(raw.font_size) !== undefined ? { fontSize: Math.max(8, num(raw.font_size)!) } : {}),
           ...box,
           ...(tailX !== undefined && tailY !== undefined ? { tail: { x: tailX - box.x, y: tailY - box.y } } : {})
         });
@@ -516,7 +655,7 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
           problems.push(`${where}: no text box ${String(raw.text_box)}${basePage ? ` (the page has ${basePage.bubbles.length})` : ""}`);
           return;
         }
-        const before = { x: bubble.x, y: bubble.y, width: bubble.width, height: bubble.height, text: bubble.text };
+        const before = { x: bubble.x, y: bubble.y, width: bubble.width, height: bubble.height, text: bubble.text, fontSize: bubble.fontSize };
         if (raw.op === "remove_text") {
           changes.push({ op: "remove_text", bubbleId: bubble.id, before });
           return;
@@ -526,8 +665,12 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
         if (typeof raw.text === "string") {
           patch.text = raw.text;
         }
+        const fontSize = num(raw.font_size);
+        if (fontSize !== undefined) {
+          patch.fontSize = Math.max(8, fontSize);
+        }
         if (Object.keys(patch).length === 0) {
-          problems.push(`${where}: nothing to change (give x, y, width, height, or text)`);
+          problems.push(`${where}: nothing to change (give x, y, width, height, text, or font_size)`);
           return;
         }
         changes.push({ op: "update_text", bubbleId: bubble.id, patch, before });
@@ -549,6 +692,29 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
         changes.push({ op: "add_placeholder", imageId: uuidv4(), name: raw.name.trim(), ...(panelId ? { panelId } : {}), ...box });
         return;
       }
+      case "add_image": {
+        const picture = pictureOf(raw, where);
+        const inPanel = raw.panel !== undefined && raw.panel !== null;
+        const panelId = inPanel ? panelIdOf(raw.panel, where) : undefined;
+        // Without a box, the picture covers its panel.
+        const fill = inPanel && [raw.x, raw.y, raw.width, raw.height].every((value) => value === undefined || value === null);
+        const box = fill ? { x: 0, y: 0, width: 0, height: 0 } : boxOf(raw, where);
+        if (!picture || !box || (inPanel && !panelId)) {
+          return;
+        }
+        changes.push({
+          op: "add_image",
+          imageId: uuidv4(),
+          name: picture.name,
+          image: picture.image,
+          ...(panelId ? { panelId } : {}),
+          ...(fill ? { fill: true } : {}),
+          ...(raw.temporary === true ? { temporary: true } : {}),
+          ...box
+        });
+        return;
+      }
+      case "replace_image":
       case "update_image":
       case "remove_placeholder": {
         const panelId = raw.panel === undefined || raw.panel === null ? undefined : panelIdOf(raw.panel, where);
@@ -563,6 +729,26 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
           return;
         }
         const before = { x: item.x, y: item.y, width: item.width, height: item.height, rotation: item.rotation };
+        if (raw.op === "replace_image") {
+          if (!isStandIn(item)) {
+            problems.push(`${where}: "${item.name}" is the user's final art, so it cannot be replaced (only missing assets and temporary images can)`);
+            return;
+          }
+          const picture = pictureOf(raw, where);
+          if (picture) {
+            changes.push({
+              op: "replace_image",
+              imageId: item.id,
+              ...(panelId ? { panelId } : {}),
+              name: picture.name,
+              oldName: item.image.placeholder || item.name,
+              image: picture.image,
+              ...(raw.temporary === true ? { temporary: true } : {}),
+              before
+            });
+          }
+          return;
+        }
         if (raw.op === "remove_placeholder") {
           if (!item.image.placeholder) {
             problems.push(`${where}: "${item.name}" is the user's art, not a missing asset, so it cannot be removed (move or resize it instead)`);

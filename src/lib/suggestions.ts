@@ -8,10 +8,12 @@ import type {
   LayoutChange,
   LayoutSuggestion,
   Panel,
+  PanelImage,
   Project,
   ProjectPage,
   TextSuggestion
 } from "../types";
+import { fitInside, fitReplacementIntoBox, getFillLayout } from "./panelRender";
 import { createBubble, createPanel, createProjectPage } from "./project";
 import { createPlaceholderImage } from "./placeholderImage";
 
@@ -72,6 +74,11 @@ function findImage(page: ProjectPage, imageId: string, panelId?: string): ImageI
   return list?.find((item) => item.id === imageId);
 }
 
+/** Claude may only swap or remove stand-ins (missing assets and temporary images), never the user's final art. */
+export function isStandIn(item: ImageItem): boolean {
+  return Boolean(item.image.placeholder) || item.temporary === true;
+}
+
 /** Whether an existing item a change is about still looks like it did when Claude suggested the change. */
 function isChangeCurrent(page: ProjectPage, change: LayoutChange, newPanelIds: Set<string>): boolean {
   switch (change.op) {
@@ -83,13 +90,21 @@ function isChangeCurrent(page: ProjectPage, change: LayoutChange, newPanelIds: S
     case "update_text":
     case "remove_text": {
       const bubble = page.bubbles.find((entry) => entry.id === change.bubbleId);
-      return Boolean(bubble && sameBox(bubble, change.before) && bubble.text === change.before.text);
+      if (!bubble || !sameBox(bubble, change.before) || bubble.text !== change.before.text) {
+        return false;
+      }
+      return change.op === "remove_text" || change.patch.fontSize === undefined || bubble.fontSize === (change.before.fontSize ?? bubble.fontSize);
     }
     case "update_image":
     case "remove_placeholder": {
       const item = findImage(page, change.imageId, change.panelId);
       return Boolean(item && sameBox(item, change.before));
     }
+    case "replace_image": {
+      const item = findImage(page, change.imageId, change.panelId);
+      return Boolean(item && isStandIn(item) && sameBox(item, change.before));
+    }
+    case "add_image":
     case "add_placeholder":
       // Into an existing panel: it must still be there (new panels come with the suggestion).
       return !change.panelId || newPanelIds.has(change.panelId) || page.panels.some((panel) => panel.id === change.panelId);
@@ -199,6 +214,29 @@ function newPlaceholderItem(change: Extract<LayoutChange, { op: "add_placeholder
   };
 }
 
+/** A picture from the project folder: covers its panel (`fill`), or fits inside the given box without stretching. */
+function newImageItem(change: Extract<LayoutChange, { op: "add_image" }>, image: PanelImage, panel: Panel | undefined): ImageItem {
+  const box =
+    change.fill && panel
+      ? getFillLayout(panel, image) ?? { x: 0, y: 0, width: panel.width, height: panel.height }
+      : fitInside(change, image.naturalWidth ?? change.width, image.naturalHeight ?? change.height);
+  return {
+    id: change.imageId,
+    name: change.name,
+    image,
+    x: box.x,
+    y: box.y,
+    width: Math.max(1, box.width),
+    height: Math.max(1, box.height),
+    rotation: 0,
+    flipX: false,
+    flipY: false,
+    opacity: 1,
+    fill: (change.fill && Boolean(panel)) || undefined,
+    temporary: change.temporary || undefined
+  };
+}
+
 function updateImageList(page: ProjectPage, panelId: string | undefined, update: (images: ImageItem[]) => ImageItem[]): ProjectPage {
   if (!panelId) {
     return { ...page, images: update(page.images) };
@@ -238,7 +276,8 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
             y: change.y,
             width: change.width,
             height: change.height,
-            text: change.text
+            text: change.text,
+            fontSize: change.fontSize
           });
           next = {
             ...next,
@@ -255,7 +294,8 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
                   ...bubble,
                   ...change.patch,
                   width: Math.max(30, change.patch.width ?? bubble.width),
-                  height: Math.max(30, change.patch.height ?? bubble.height)
+                  height: Math.max(30, change.patch.height ?? bubble.height),
+                  fontSize: Math.max(8, change.patch.fontSize ?? bubble.fontSize)
                 }
               : bubble
           )
@@ -295,6 +335,30 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
           images.filter((item) => item.id !== change.imageId || !item.image.placeholder)
         );
         break;
+      case "add_image": {
+        const { image } = change;
+        const panel = next.panels.find((entry) => entry.id === change.panelId);
+        if (!image || (change.panelId && !panel) || findImage(next, change.imageId, change.panelId)) {
+          break;
+        }
+        next = updateImageList(next, change.panelId, (images) => [...images, newImageItem(change, image, panel)]);
+        break;
+      }
+      case "replace_image": {
+        const { image } = change;
+        if (!image) {
+          break;
+        }
+        const panel = next.panels.find((entry) => entry.id === change.panelId);
+        next = updateImageList(next, change.panelId, (images) =>
+          images.map((item) =>
+            item.id === change.imageId && isStandIn(item)
+              ? { ...fitReplacementIntoBox(item, panel, image), name: change.name, temporary: change.temporary || undefined }
+              : item
+          )
+        );
+        break;
+      }
     }
   }
   return next;
@@ -307,6 +371,10 @@ function imagePageBox(page: ProjectPage, imageId: string, panelId?: string): Lay
     return null;
   }
   const panel = panelId ? page.panels.find((entry) => entry.id === panelId) : undefined;
+  if (item.fill && panel) {
+    // The picture covers the panel and is cut off at its edges, so the panel is what the user sees.
+    return { x: panel.x, y: panel.y, width: panel.width, height: panel.height };
+  }
   return { x: item.x + (panel?.x ?? 0), y: item.y + (panel?.y ?? 0), width: item.width, height: item.height };
 }
 
@@ -371,9 +439,11 @@ export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion,
         push(removed, base.bubbles.find((bubble) => bubble.id === change.bubbleId));
         break;
       case "add_placeholder":
+      case "add_image":
         push(added, imagePageBox(page, change.imageId, change.panelId));
         break;
       case "update_image":
+      case "replace_image":
         push(changed, imagePageBox(page, change.imageId, change.panelId));
         break;
       case "remove_placeholder":
@@ -384,6 +454,20 @@ export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion,
     }
   }
   return { page, added, changed, removed };
+}
+
+/** A decided suggestion does not need its pictures anymore (accepted ones are on the page now). */
+function dropPictures(suggestion: LayoutSuggestion): LayoutSuggestion {
+  return {
+    ...suggestion,
+    changes: suggestion.changes.map((change) => {
+      if (change.op !== "add_image" && change.op !== "replace_image") {
+        return change;
+      }
+      const { image: _image, ...rest } = change;
+      return rest;
+    })
+  };
 }
 
 /** Accepts suggestions. Text: puts the chosen text into the text box. Layout: applies the changes (or adds the page). */
@@ -437,7 +521,7 @@ export function acceptSuggestions(
       next = { ...next, pages: next.pages.map((entry) => (entry.id === page.id ? page : entry)) };
     }
     count += 1;
-    return { ...suggestion, status: "accepted" };
+    return { ...dropPictures(suggestion), status: "accepted" };
   });
   return { project: { ...next, suggestions }, count, newPageId };
 }
@@ -447,7 +531,9 @@ export function rejectSuggestions(project: Project, ids: string[]): Project {
   return {
     ...project,
     suggestions: getSuggestions(project).map((suggestion) =>
-      rejected.has(suggestion.id) && suggestion.status === "pending" ? { ...suggestion, status: "rejected" as const } : suggestion
+      rejected.has(suggestion.id) && suggestion.status === "pending"
+        ? { ...(suggestion.kind === "layout" ? dropPictures(suggestion) : suggestion), status: "rejected" as const }
+        : suggestion
     )
   };
 }
@@ -455,6 +541,18 @@ export function rejectSuggestions(project: Project, ids: string[]): Project {
 /** Removes accepted and rejected suggestions from the list. */
 export function clearDecidedSuggestions(project: Project): Project {
   return { ...project, suggestions: getPendingSuggestions(project) };
+}
+
+/** "Rewrite text 2, font size 28 → 40" */
+function describeTextChange({ patch, before }: Extract<LayoutChange, { op: "update_text" }>, name: string): string {
+  const moved = [patch.x, patch.y, patch.width, patch.height].some((value) => value !== undefined);
+  const parts = [patch.text !== undefined ? "rewrite" : "", moved ? "move/resize" : ""].filter(Boolean);
+  const size = patch.fontSize === undefined ? "" : `font size ${before.fontSize ? `${before.fontSize} → ` : ""}${patch.fontSize}`;
+  if (parts.length === 0) {
+    return `Change ${name}: ${size}`;
+  }
+  const verb = parts.join(" and ");
+  return `${verb[0].toUpperCase()}${verb.slice(1)} ${name}${size ? `, ${size}` : ""}`;
 }
 
 /** Short lines that describe a layout suggestion's changes, for the list. */
@@ -493,15 +591,19 @@ export function describeLayoutChanges(project: Project, suggestion: LayoutSugges
       case "add_text":
         return `+ Text "${change.text.length > 30 ? `${change.text.slice(0, 30)}…` : change.text}"`;
       case "update_text":
-        return change.patch.text !== undefined ? `Rewrite ${textName(change.bubbleId)}` : `Move/resize ${textName(change.bubbleId)}`;
+        return describeTextChange(change, textName(change.bubbleId));
       case "remove_text":
         return `− Remove ${textName(change.bubbleId)}`;
       case "add_placeholder":
-        return `+ Missing asset "${change.name}" in ${panelName(change.panelId)}`;
+        return `+ Missing asset "${change.name}" ${change.panelId ? "in" : "on"} ${panelName(change.panelId)}`;
       case "update_image":
         return `Move/resize ${imageName(change.imageId, change.panelId)}`;
       case "remove_placeholder":
         return `− Remove ${imageName(change.imageId, change.panelId)}`;
+      case "add_image":
+        return `+ Image "${change.name}" ${change.panelId ? "in" : "on"} ${panelName(change.panelId)}${change.temporary ? " (temporary)" : ""}`;
+      case "replace_image":
+        return `Replace "${change.oldName}" with "${change.name}"${change.temporary ? " (temporary)" : ""}`;
     }
   });
 }
@@ -536,13 +638,31 @@ function isValidChange(raw: unknown): raw is LayoutChange {
     case "update_image":
     case "remove_placeholder":
       return isStr(raw.imageId) && hasBefore && (raw.op === "remove_placeholder" || hasPatch);
+    case "add_image":
+      return isStr(raw.imageId) && isStr(raw.name) && isBox(raw);
+    case "replace_image":
+      return isStr(raw.imageId) && isStr(raw.name) && isStr(raw.oldName) && hasBefore;
     default:
       return false;
   }
 }
 
+/** Checks the pictures of a loaded suggestion. A waiting change whose picture is missing is dropped. */
+function sanitizePictures(changes: LayoutChange[], isPending: boolean, sanitizeImage: ImageSanitizer): LayoutChange[] {
+  return changes.flatMap((change): LayoutChange[] => {
+    if (change.op !== "add_image" && change.op !== "replace_image") {
+      return [change];
+    }
+    const { image: rawImage, ...rest } = change;
+    const image = isPending ? sanitizeImage(rawImage) : undefined;
+    return image ? [{ ...rest, image }] : isPending ? [] : [rest];
+  });
+}
+
+type ImageSanitizer = (image: PanelImage | undefined) => PanelImage | undefined;
+
 /** Keeps only well-formed suggestions from a loaded project file. */
-export function sanitizeSuggestions(raw: unknown): ClaudeSuggestion[] {
+export function sanitizeSuggestions(raw: unknown, sanitizeImage: ImageSanitizer): ClaudeSuggestion[] {
   if (!Array.isArray(raw)) {
     return [];
   }
@@ -575,7 +695,9 @@ export function sanitizeSuggestions(raw: unknown): ClaudeSuggestion[] {
         ...(status === "accepted" && isNum(entry.chosen) ? { chosen: entry.chosen } : {})
       });
     } else if (entry.kind === "layout") {
-      const changes = Array.isArray(entry.changes) ? entry.changes.filter(isValidChange) : [];
+      const changes = Array.isArray(entry.changes)
+        ? sanitizePictures(entry.changes.filter(isValidChange), status === "pending", sanitizeImage)
+        : [];
       const newPage =
         isRecord(entry.newPage) && isStr(entry.newPage.pageId) && isStr(entry.newPage.name) && isStr(entry.newPage.afterPageId)
           ? { pageId: entry.newPage.pageId, name: entry.newPage.name, afterPageId: entry.newPage.afterPageId }
