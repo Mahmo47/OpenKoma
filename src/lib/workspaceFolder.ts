@@ -7,6 +7,8 @@
 
 /** Name of the subfolder that exports are written to. */
 export const EXPORT_FOLDER_NAME = "Export";
+/** Name of the subfolder for project copies made before Claude's Auto mode starts. */
+export const BACKUP_FOLDER_NAME = "Backup";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif"]);
 /** How many levels of subfolders are read for assets, and how many images at most. */
@@ -271,6 +273,19 @@ export async function writeExportFile(folder: WorkspaceFolder | undefined, filen
   await writable.write(blob);
   await writable.close();
   return existed ? "updated" : "added";
+}
+
+/** Writes a dated copy of a project into the folder's Backup subfolder (created if needed). Returns its path. */
+export async function writeBackupFile(folder: FileSystemDirectoryHandle, stem: string, extension: string, text: string): Promise<string> {
+  const backupFolder = await folder.getDirectoryHandle(BACKUP_FOLDER_NAME, { create: true });
+  const now = new Date();
+  const two = (value: number) => String(value).padStart(2, "0");
+  const date = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}_${two(now.getHours())}-${two(now.getMinutes())}`;
+  const name = await findFreeFileName(backupFolder, `${stem}_${date}`, extension);
+  const writable = await (await backupFolder.getFileHandle(name, { create: true })).createWritable();
+  await writable.write(text);
+  await writable.close();
+  return `${folder.name}/${BACKUP_FOLDER_NAME}/${name}`;
 }
 
 /** A file name in the folder that is not taken yet: "name.ext", "name (2).ext", ... */

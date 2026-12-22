@@ -70,6 +70,8 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
   const historyFutureCount = useEditorStore((state) => state.historyFuture.length);
   const hasUnsavedChanges = useEditorStore(selectHasUnsavedChanges);
 
+  const claudeAuto = useEditorStore((state) => state.claudeAuto);
+  const setClaudeAuto = useEditorStore((state) => state.setClaudeAuto);
   const undo = useEditorStore((state) => state.undo);
   const redo = useEditorStore((state) => state.redo);
   const setProjectName = useEditorStore((state) => state.setProjectName);
@@ -247,6 +249,16 @@ export default function Toolbar({ onExportPng, onExportHtml, onExportPdf, onShow
             />
             Claude
           </span>
+        ) : null}
+        {claudeAuto ? (
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-violet-700"
+            onClick={() => void setClaudeAuto(false)}
+            title="Auto is on: Claude changes the project right away, without waiting for Accept. Click to turn it off"
+          >
+            Auto on ×
+          </button>
         ) : null}
         <input
           id={PROJECT_NAME_FIELD_ID}

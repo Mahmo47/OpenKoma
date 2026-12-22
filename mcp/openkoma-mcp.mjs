@@ -172,7 +172,7 @@ server.registerTool(
   {
     title: "List storyboard pages",
     description:
-      "Lists the pages of the storyboard open in OpenKoma: number, name, size, and how many panels, text boxes, and images each has. Also says which page the user has open.",
+      "Lists the pages of the storyboard open in OpenKoma: number, name, size, and how many panels, text boxes, and images each has. Also says which page the user has open, and whether Auto is on (then your changes happen right away).",
     annotations: { readOnlyHint: true }
   },
   () => run(async () => asText(await askApp("list_pages")))
@@ -266,7 +266,7 @@ server.registerTool(
   {
     title: "Suggest new text",
     description:
-      "Suggests new text for existing text boxes in the open storyboard. Nothing changes until the user accepts a suggestion in OpenKoma's Claude list. Refer to text boxes by page and text box number, as read_page shows them. Give 1 to 3 options per text box (the user picks one) and a short reason. A new suggestion for a text box replaces an older pending one for it.",
+      "Suggests new text for existing text boxes in the open storyboard. Nothing changes until the user accepts a suggestion in OpenKoma's Claude list, unless Auto is on: then the first option goes in right away. Refer to text boxes by page and text box number, as read_page shows them. Give 1 to 3 options per text box (the user picks one) and a short reason. A new suggestion for a text box replaces an older pending one for it.",
     inputSchema: {
       label: z.string().optional().describe('What the user asked for, in a few words (for example "Funnier dialogue"). Groups the suggestions in the list.'),
       suggestions: z
@@ -294,11 +294,15 @@ server.registerTool(
     title: "Suggest a layout change",
     description: [
       "Suggests layout changes for one page of the open storyboard, or a new page. The user previews them (Before/After) and accepts or rejects them all together, so keep each suggestion to one idea.",
+      "When the user has turned on Auto (list_pages tells), the changes happen right away as one undo step instead, and you may also remove or replace the user's final art; label names the undo step.",
       "Read the page first (read_page, page_picture). Positions are page pixels from the top-left corner; images inside a panel use the panel's own coordinates. Panels, text boxes, and images are numbered as read_page shows them.",
-      "Ops: add_panel (x, y, width, height, optional rotation and ref), update_panel (panel + any of x, y, width, height, rotation), remove_panel (panel; not allowed when it holds the user's art),",
-      "add_text (text, x, y, width, height, optional font_size (default 28), shape rect|rounded|circle, and tail_to {x, y} = the page point the speech tail points at), update_text (text_box + any of x, y, width, height, text, font_size), remove_text (text_box),",
-      "add_placeholder (name of the missing art, x, y, width, height, optional panel), update_image (image, optional panel, + any of x, y, width, height, rotation), remove_placeholder (image, optional panel; only missing assets, never the user's art),",
-      "add_image (file = a path from list_folder_images; with panel and no box it covers the panel, otherwise give x, y, width, height and it fits inside that box without stretching), replace_image (image, optional panel, file; only missing assets and temporary images, never the user's final art; place and size stay).",
+      "Ops: add_panel (x, y, width, height, optional rotation and ref), update_panel (panel + any of x, y, width, height, rotation; panel \"all\" restyles every panel), remove_panel (panel; when it holds the user's art only with Auto), split_panel (panel, rows, cols; replaces it with a grid of empty panels, a ref \"a\" names them a1, a2, ... row by row; art as in remove_panel), duplicate_panel (panel with its images, optional x, y, ref),",
+      "add_panel and update_panel also take skew (each corner's x as a part of the panel's width; a plain panel is top_left 0, top_right 1, bottom_right 1, bottom_left 0), border_width, border_color, corner_radius, and gap,",
+      "add_text (text, x, y, width, height, optional font_size (default 28), shape rect|rounded|circle, and tail_to {x, y} = the page point the speech tail points at), update_text (text_box + any of x, y, width, height, text, font_size, shape, tail_to; tail_to null removes the tail), remove_text (text_box); both add_text and update_text also take font, direction, text_color, background (a color or \"transparent\"), border_color, and border_width,",
+      "add_placeholder (name of the missing art, x, y, width, height, optional panel), update_image (image, optional panel, + any of x, y, width, height, rotation, flip_x, flip_y, opacity 0-1, name, temporary, fill: true = cover the panel, crop {x, y, width, height} in pixels of the picture or null for all of it; a crop is stretched into the image's box, so give a width and height with the same proportions, or fill),",
+      "remove_image (image, optional panel; final art only with Auto), remove_placeholder (the same, only for missing assets), duplicate_image (image, optional panel, x, y), order_image (image, optional panel, order front|back|forward|backward),",
+      "move_image (image, optional panel it is in now, to_panel = a panel or \"page\"; it stays where it is on the page unless you give x, y, width, height in its new place, or fill: true),",
+      "add_image (file = a path from list_folder_images; with panel and no box it covers the panel, otherwise give x, y, width, height and it fits inside that box without stretching), replace_image (image, optional panel, file; missing assets and temporary images, final art only with Auto; place and size stay).",
       "Set temporary: true on add_image or replace_image only when the picture is a stand-in, such as a rough sketch, that still has to be replaced by final art.",
       "Webtoon chapters: set_chapter (chapter true|false) turns the page into an 800 px wide chapter or back into an A4 page (paths are lost then). It must be the first change; everything on the page is scaled by new width / old width, and all other positions in the suggestion count on the switched page. For a new page, use new_page.chapter instead.",
       "Paths, only in chapters: a panel leads to the next one below it in its column by itself. Column 1 is x 0-800, and each further column starts 880 px to the right; panels usually sit 40 px in from the column's sides, 40 px apart.",
@@ -325,12 +329,18 @@ server.registerTool(
               "add_panel",
               "update_panel",
               "remove_panel",
+              "split_panel",
+              "duplicate_panel",
               "add_text",
               "update_text",
               "remove_text",
               "add_placeholder",
               "update_image",
               "remove_placeholder",
+              "remove_image",
+              "duplicate_image",
+              "order_image",
+              "move_image",
               "add_image",
               "replace_image",
               "set_chapter",
@@ -350,13 +360,43 @@ server.registerTool(
             rotation: z.number().optional(),
             text: z.string().optional(),
             shape: z.enum(["rect", "rounded", "circle"]).optional(),
-            tail_to: z.object({ x: z.number(), y: z.number() }).optional(),
+            tail_to: z.object({ x: z.number(), y: z.number(), width: z.number().optional() }).nullable().optional(),
+            font: z.string().optional().describe("Texts: font name."),
+            direction: z.enum(["horizontal", "vertical"]).optional().describe("Texts: writing direction."),
+            text_color: z.string().optional().describe('Texts: a color like "#1a2b3c".'),
+            background: z.string().optional().describe('Texts: a color like "#1a2b3c", or "transparent".'),
+            border_width: z.number().min(0).optional().describe("Panels and texts."),
+            border_color: z.string().optional().describe('Panels and texts: a color like "#1a2b3c".'),
+            corner_radius: z.number().min(0).optional().describe("Panels."),
+            gap: z.number().min(0).optional().describe("Panels: space between the border and the images."),
+            skew: z
+              .object({
+                top_left: z.number().optional(),
+                top_right: z.number().optional(),
+                bottom_right: z.number().optional(),
+                bottom_left: z.number().optional()
+              })
+              .optional()
+              .describe("Panels: x of each corner, as a part of the width."),
+            rows: z.number().int().min(1).optional().describe("split_panel."),
+            cols: z.number().int().min(1).optional().describe("split_panel."),
+            to_panel: panelRef.optional().describe('move_image: the panel it goes into, or "page".'),
+            order: z.enum(["front", "back", "forward", "backward"]).optional().describe("order_image."),
+            flip_x: z.boolean().optional().describe("update_image: mirrored left to right."),
+            flip_y: z.boolean().optional().describe("update_image: upside down."),
+            opacity: z.number().min(0).max(1).optional().describe("update_image."),
+            crop: z
+              .object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })
+              .nullable()
+              .optional()
+              .describe("update_image: the part of the picture to show."),
+            fill: z.literal(true).optional().describe("update_image and move_image: cover the panel."),
             name: z.string().optional(),
             file: z.string().optional().describe("add_image and replace_image: path of an image in the project folder."),
             font_size: z.number().min(8).optional().describe("add_text and update_text."),
             chapter: z.boolean().optional().describe("set_chapter: true for a webtoon chapter, false for a normal page."),
             to: z.array(panelRef).optional().describe("set_next: the panels it leads to, in order."),
-            temporary: z.boolean().optional().describe("add_image and replace_image: mark it as a stand-in to be replaced later.")
+            temporary: z.boolean().optional().describe("add_image, replace_image, update_image: marked as a stand-in to be replaced later.")
           })
         )
         .min(1)

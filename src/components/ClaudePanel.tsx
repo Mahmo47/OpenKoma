@@ -290,6 +290,36 @@ function DoneRow({ suggestion }: { suggestion: ClaudeSuggestion }) {
   );
 }
 
+/** Turns Auto on and off: with Auto, Claude's changes happen right away. */
+function AutoSwitch() {
+  const auto = useEditorStore((state) => state.claudeAuto);
+  const setClaudeAuto = useEditorStore((state) => state.setClaudeAuto);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className={`rounded-xl border p-2.5 text-xs ${auto ? "border-violet-500 bg-violet-500/10" : "border-[var(--line-soft)] bg-[var(--panel-1)]"}`}>
+      <label className="flex cursor-pointer items-center justify-between gap-2 font-semibold text-[var(--text-primary)]">
+        Auto
+        <input
+          type="checkbox"
+          role="switch"
+          className="h-4 w-4 accent-violet-600"
+          checked={auto}
+          disabled={busy}
+          onChange={(event) => {
+            setBusy(true);
+            void setClaudeAuto(event.target.checked).finally(() => setBusy(false));
+          }}
+        />
+      </label>
+      <p className="mt-1 text-[var(--text-secondary)]">
+        {auto
+          ? "Claude changes the project right away, also your final art. Each request is one undo step."
+          : "Off: Claude's changes wait here until you accept them. Turning it on first saves a copy of the project into Backup/."}
+      </p>
+    </div>
+  );
+}
+
 /** The sidebar's Claude view: Claude's suggestions to accept or reject. */
 export default function ClaudePanel() {
   const project = useEditorStore((state) => state.project);
@@ -305,12 +335,13 @@ export default function ClaudePanel() {
 
   return (
     <div className="min-h-0 flex-1 space-y-3 overflow-auto p-2.5">
+      <AutoSwitch />
       {pending.length === 0 ? (
         <div className="rounded-xl border border-[var(--line-soft)] bg-[var(--panel-1)] p-3 text-xs text-[var(--text-secondary)]">
           <p className="mb-1 font-semibold text-[var(--text-primary)]">No suggestions to review</p>
           <p>
             Ask Claude in the terminal, for example: "make the dialogue on page 1 funnier". Its suggestions show up here, and nothing changes until you accept
-            one.
+            one (unless Auto is on).
           </p>
           {linkStatus !== "connected" ? <p className="mt-2 text-amber-500">Claude is not connected right now (see the dot in the toolbar).</p> : null}
         </div>

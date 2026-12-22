@@ -4,6 +4,7 @@ import type {
   BubbleType,
   ClaudeSuggestion,
   ImageItem,
+  ImageStyle,
   LayoutBox,
   LayoutChange,
   LayoutSuggestion,
@@ -11,7 +12,8 @@ import type {
   PanelImage,
   Project,
   ProjectPage,
-  TextSuggestion
+  TextSuggestion,
+  TextStyle
 } from "../types";
 import {
   convertPage,
@@ -25,9 +27,10 @@ import {
   setPanelNext,
   splitAfterPanel
 } from "./chapter";
+import { cropImage, fillPanelWithImage, reorderImage, splitPanel, toPageImage, toPanelImage, unfillImage } from "./pageEdits";
 import { fitInside, fitReplacementIntoBox, getFillLayout } from "./panelRender";
 import { CANVAS_PRESETS, createBubble, createCanvasFromPreset, createPanel, createProjectPage } from "./project";
-import { createPlaceholderImage } from "./placeholderImage";
+import { createPlaceholderImage, renamePlaceholderImage } from "./placeholderImage";
 
 /** Claude's suggestions (text and layout): pure helpers used by the store, the canvas, and the Claude link. */
 
@@ -98,13 +101,31 @@ export function getManualNext(page: ProjectPage, panelId: string): string[] | nu
 
 /** The panels a suggestion adds, in order (without the extra first panel that a split sometimes makes). */
 function getNewPanelIds(changes: LayoutChange[]): string[] {
-  return changes.flatMap((change) => (change.op === "add_panel" ? [change.panelId] : change.op === "split_path" ? [change.newPanelId] : []));
+  return changes.flatMap((change) => {
+    switch (change.op) {
+      case "add_panel":
+        return [change.panelId];
+      case "split_path":
+      case "duplicate_panel":
+        return [change.newPanelId];
+      case "split_panel":
+        return change.newPanelIds;
+      default:
+        return [];
+    }
+  });
+}
+
+/** Whether a panel holds pictures that are not just missing assets. */
+export function holdsArt(panel: Panel): boolean {
+  return panel.images.some((item) => !item.image.placeholder);
 }
 
 /** Whether an existing item a change is about still looks like it did when Claude suggested the change. */
 function isChangeCurrent(page: ProjectPage, change: LayoutChange, newPanelIds: Set<string>): boolean {
   switch (change.op) {
     case "update_panel":
+    case "split_panel":
     case "remove_panel": {
       const panel = page.panels.find((entry) => entry.id === change.panelId);
       return Boolean(panel && sameBox(panel, change.before) && sameNumber(panel.rotation, change.before.rotation));
@@ -126,6 +147,20 @@ function isChangeCurrent(page: ProjectPage, change: LayoutChange, newPanelIds: S
       const item = findImage(page, change.imageId, change.panelId);
       return Boolean(item && isStandIn(item) && sameBox(item, change.before));
     }
+    case "remove_image": {
+      const item = findImage(page, change.imageId, change.panelId);
+      return Boolean(item && (change.force || isStandIn(item)) && sameBox(item, change.before));
+    }
+    case "duplicate_image":
+    case "order_image":
+      return Boolean(findImage(page, change.imageId, change.panelId));
+    case "move_image": {
+      const { toPanelId } = change;
+      const isThere = !toPanelId || newPanelIds.has(toPanelId) || page.panels.some((panel) => panel.id === toPanelId);
+      return isThere && Boolean(findImage(page, change.imageId, change.panelId));
+    }
+    case "duplicate_panel":
+      return page.panels.some((panel) => panel.id === change.panelId);
     case "set_chapter":
       return isChapter(page) !== change.chapter;
     case "split_path":
@@ -283,6 +318,48 @@ function updateImageList(page: ProjectPage, panelId: string | undefined, update:
   return { ...page, panels: page.panels.map((panel) => (panel.id === panelId ? { ...panel, images: update(panel.images) } : panel)) };
 }
 
+/** Changes a text box. Its tail keeps its place next to the box, unless `tailTo` points it at a spot on the page. */
+function patchBubble(bubble: Bubble, patch: Partial<LayoutBox & { text: string } & TextStyle>): Bubble {
+  const { tailTo, ...rest } = patch;
+  const next: Bubble = {
+    ...bubble,
+    ...rest,
+    width: Math.max(30, patch.width ?? bubble.width),
+    height: Math.max(30, patch.height ?? bubble.height),
+    fontSize: Math.max(8, patch.fontSize ?? bubble.fontSize),
+    borderWidth: Math.max(0, patch.borderWidth ?? bubble.borderWidth)
+  };
+  if (tailTo !== undefined) {
+    next.tail = tailTo ? { x: tailTo.x - next.x, y: tailTo.y - next.y, width: tailTo.width } : undefined;
+  }
+  return next;
+}
+
+/** Changes an image. Moving, resizing, or turning it turns off "fill panel", like in the editor. */
+function patchImage(item: ImageItem, patch: Partial<LayoutBox & { rotation: number } & ImageStyle>, panel: Panel | undefined): ImageItem {
+  const { crop, fill, name, temporary, ...rest } = patch;
+  const moves = [patch.x, patch.y, patch.width, patch.height, patch.rotation].some((value) => value !== undefined);
+  let next: ImageItem = { ...(moves ? unfillImage(item, panel) : item), ...rest };
+  next.width = Math.max(1, next.width);
+  next.height = Math.max(1, next.height);
+  if (name !== undefined) {
+    next.name = name;
+    if (next.image.placeholder !== undefined) {
+      next.image = renamePlaceholderImage(next.image, name);
+    }
+  }
+  if (temporary !== undefined) {
+    next.temporary = temporary || undefined;
+  }
+  if (crop !== undefined) {
+    next = crop ? cropImage(next, crop) : { ...next, image: { ...next.image, crop: undefined } };
+  }
+  return fill && panel ? fillPanelWithImage(next, panel) : next;
+}
+
+/** How far a copy without a given place lands from the original. */
+const COPY_OFFSET = 40;
+
 /** Applies a layout suggestion's changes to a page. Changes whose item is gone are skipped. */
 export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], patchPanel: PanelPatcher): ProjectPage {
   let next = page;
@@ -294,7 +371,15 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
             ...next,
             panels: [
               ...next.panels,
-              createPanel({ id: change.panelId, x: change.x, y: change.y, width: change.width, height: change.height, rotation: change.rotation })
+              createPanel({
+                ...change.style,
+                id: change.panelId,
+                x: change.x,
+                y: change.y,
+                width: change.width,
+                height: change.height,
+                rotation: change.rotation
+              })
             ]
           };
         }
@@ -305,7 +390,7 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
         }
         break;
       case "remove_panel":
-        next = { ...next, panels: next.panels.filter((panel) => panel.id !== change.panelId || panel.images.some((item) => !item.image.placeholder)) };
+        next = { ...next, panels: next.panels.filter((panel) => panel.id !== change.panelId || (!change.force && holdsArt(panel))) };
         break;
       case "add_text":
         if (!next.bubbles.some((bubble) => bubble.id === change.bubbleId)) {
@@ -318,26 +403,14 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
             text: change.text,
             fontSize: change.fontSize
           });
-          next = {
-            ...next,
-            bubbles: [...next.bubbles, change.tail ? { ...bubble, tail: { x: change.tail.x, y: change.tail.y, width: 60 } } : bubble]
-          };
+          const withTail = change.tail ? { ...bubble, tail: { x: change.tail.x, y: change.tail.y, width: 60 } } : bubble;
+          next = { ...next, bubbles: [...next.bubbles, patchBubble(withTail, change.style ?? {})] };
         }
         break;
       case "update_text":
         next = {
           ...next,
-          bubbles: next.bubbles.map((bubble) =>
-            bubble.id === change.bubbleId
-              ? {
-                  ...bubble,
-                  ...change.patch,
-                  width: Math.max(30, change.patch.width ?? bubble.width),
-                  height: Math.max(30, change.patch.height ?? bubble.height),
-                  fontSize: Math.max(8, change.patch.fontSize ?? bubble.fontSize)
-                }
-              : bubble
-          )
+          bubbles: next.bubbles.map((bubble) => (bubble.id === change.bubbleId ? patchBubble(bubble, change.patch) : bubble))
         };
         break;
       case "remove_text":
@@ -351,24 +424,67 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
           next = updateImageList(next, change.panelId, (images) => [...images, newPlaceholderItem(change)]);
         }
         break;
-      case "update_image":
+      case "update_image": {
+        const panel = next.panels.find((entry) => entry.id === change.panelId);
         next = updateImageList(next, change.panelId, (images) =>
-          images.map((item) =>
-            item.id === change.imageId
-              ? {
-                  ...item,
-                  ...change.patch,
-                  width: Math.max(1, change.patch.width ?? item.width),
-                  height: Math.max(1, change.patch.height ?? item.height),
-                  // Moving or resizing an image turns off "fill panel", like in the editor.
-                  fill: change.patch.x !== undefined || change.patch.y !== undefined || change.patch.width !== undefined || change.patch.height !== undefined
-                    ? undefined
-                    : item.fill
-                }
-              : item
-          )
+          images.map((item) => (item.id === change.imageId ? patchImage(item, change.patch, panel) : item))
         );
         break;
+      }
+      case "remove_image":
+        next = updateImageList(next, change.panelId, (images) =>
+          images.filter((item) => item.id !== change.imageId || (!change.force && !isStandIn(item)))
+        );
+        break;
+      case "order_image":
+        next = updateImageList(next, change.panelId, (images) => reorderImage(images, change.imageId, change.to));
+        break;
+      case "duplicate_image": {
+        const source = findImage(next, change.imageId, change.panelId);
+        if (source && !findImage(next, change.newImageId, change.panelId)) {
+          const panel = next.panels.find((entry) => entry.id === change.panelId);
+          const item = unfillImage(source, panel);
+          const copy = { ...item, id: change.newImageId, x: change.x ?? item.x + COPY_OFFSET, y: change.y ?? item.y + COPY_OFFSET };
+          next = updateImageList(next, change.panelId, (images) => [...images, copy]);
+        }
+        break;
+      }
+      case "move_image": {
+        const item = findImage(next, change.imageId, change.panelId);
+        const from = next.panels.find((entry) => entry.id === change.panelId);
+        const to = next.panels.find((entry) => entry.id === change.toPanelId);
+        if (!item || (change.toPanelId && !to)) {
+          break;
+        }
+        const onPage = toPageImage(item, from);
+        const moved = patchImage(to ? toPanelImage(onPage, to) : onPage, { ...change.box, ...(change.fill ? { fill: true as const } : {}) }, to);
+        next = updateImageList(next, change.panelId, (images) => images.filter((entry) => entry.id !== item.id));
+        next = updateImageList(next, change.toPanelId, (images) => [...images, moved]);
+        break;
+      }
+      case "split_panel": {
+        const target = next.panels.find((panel) => panel.id === change.panelId);
+        if (target && (change.force || !holdsArt(target))) {
+          const children = splitPanel(target, change.rows, change.cols, change.newPanelIds);
+          next = { ...next, panels: [...next.panels.filter((panel) => panel.id !== target.id), ...children] };
+        }
+        break;
+      }
+      case "duplicate_panel": {
+        const source = next.panels.find((panel) => panel.id === change.panelId);
+        if (source && !next.panels.some((panel) => panel.id === change.newPanelId)) {
+          const copy: Panel = {
+            ...source,
+            id: change.newPanelId,
+            x: change.x ?? source.x + COPY_OFFSET,
+            y: change.y ?? source.y + COPY_OFFSET,
+            parentId: undefined,
+            images: source.images.map((item, index) => ({ ...item, id: `${change.newPanelId}-${index + 1}` }))
+          };
+          next = { ...next, panels: [...next.panels, copy] };
+        }
+        break;
+      }
       case "remove_placeholder":
         next = updateImageList(next, change.panelId, (images) =>
           images.filter((item) => item.id !== change.imageId || !item.image.placeholder)
@@ -391,7 +507,7 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
         const panel = next.panels.find((entry) => entry.id === change.panelId);
         next = updateImageList(next, change.panelId, (images) =>
           images.map((item) =>
-            item.id === change.imageId && isStandIn(item)
+            item.id === change.imageId && (change.force || isStandIn(item))
               ? { ...fitReplacementIntoBox(item, panel, image), name: change.name, temporary: change.temporary || undefined }
               : item
           )
@@ -498,6 +614,21 @@ export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion,
       case "add_panel":
         push(added, page.panels.find((panel) => panel.id === change.panelId));
         break;
+      case "split_panel":
+        change.newPanelIds.forEach((id) => push(added, page.panels.find((panel) => panel.id === id)));
+        break;
+      case "duplicate_panel":
+        push(added, page.panels.find((panel) => panel.id === change.newPanelId));
+        break;
+      case "duplicate_image":
+        push(added, imagePageBox(page, change.newImageId, change.panelId));
+        break;
+      case "order_image":
+        push(changed, imagePageBox(page, change.imageId, change.panelId));
+        break;
+      case "move_image":
+        push(changed, imagePageBox(page, change.imageId, change.toPanelId));
+        break;
       case "split_path":
         for (const id of [change.firstPanelId, change.newPanelId]) {
           push(added, page.panels.find((panel) => panel.id === id));
@@ -528,6 +659,7 @@ export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion,
       case "replace_image":
         push(changed, imagePageBox(page, change.imageId, change.panelId));
         break;
+      case "remove_image":
       case "remove_placeholder":
         if (!findImage(page, change.imageId, change.panelId)) {
           push(removed, imagePageBox(base, change.imageId, change.panelId));
@@ -637,10 +769,20 @@ function describeLosses(page: ProjectPage | undefined): string {
   return losses.length > 0 ? ` (${losses.join(", ")})` : "";
 }
 
+/** What a change to a panel or image does, for example "Move/resize" or "Restyle". */
+function describePatch(patch: object): string {
+  const keys = Object.keys(patch);
+  const places = ["x", "y", "width", "height", "rotation"];
+  const moves = keys.some((key) => places.includes(key));
+  const styles = keys.some((key) => !places.includes(key));
+  return moves && styles ? "Move and restyle" : moves ? "Move/resize" : "Restyle";
+}
+
 /** "Rewrite text 2, font size 28 → 40" */
 function describeTextChange({ patch, before }: Extract<LayoutChange, { op: "update_text" }>, name: string): string {
   const moved = [patch.x, patch.y, patch.width, patch.height].some((value) => value !== undefined);
-  const parts = [patch.text !== undefined ? "rewrite" : "", moved ? "move/resize" : ""].filter(Boolean);
+  const { x: _x, y: _y, width: _width, height: _height, text: _text, fontSize: _fontSize, ...style } = patch;
+  const parts = [patch.text !== undefined ? "rewrite" : "", moved ? "move/resize" : "", Object.keys(style).length > 0 ? "restyle" : ""].filter(Boolean);
   const size = patch.fontSize === undefined ? "" : `font size ${before.fontSize ? `${before.fontSize} → ` : ""}${patch.fontSize}`;
   if (parts.length === 0) {
     return `Change ${name}: ${size}`;
@@ -678,7 +820,7 @@ export function describeLayoutChanges(project: Project, suggestion: LayoutSugges
       case "add_panel":
         return `+ New panel ${newPanelIds.indexOf(change.panelId) + 1}`;
       case "update_panel":
-        return `Move/resize ${panelName(change.panelId)}`;
+        return `${describePatch(change.patch)} ${panelName(change.panelId)}`;
       case "remove_panel":
         return `− Remove ${panelName(change.panelId)}`;
       case "add_text":
@@ -690,7 +832,19 @@ export function describeLayoutChanges(project: Project, suggestion: LayoutSugges
       case "add_placeholder":
         return `+ Missing asset "${change.name}" ${change.panelId ? "in" : "on"} ${panelName(change.panelId)}`;
       case "update_image":
-        return `Move/resize ${imageName(change.imageId, change.panelId)}`;
+        return `${describePatch(change.patch)} ${imageName(change.imageId, change.panelId)}`;
+      case "remove_image":
+        return `− Remove "${change.name}"`;
+      case "order_image":
+        return `Bring ${imageName(change.imageId, change.panelId)} ${change.to === "front" || change.to === "back" ? `to the ${change.to}` : change.to}`;
+      case "duplicate_image":
+        return `+ Copy of ${imageName(change.imageId, change.panelId)}`;
+      case "move_image":
+        return `Move ${imageName(change.imageId, change.panelId)} ${change.toPanelId ? `into ${panelName(change.toPanelId)}` : "out onto the page"}`;
+      case "split_panel":
+        return `Split ${panelName(change.panelId)} into ${change.rows} x ${change.cols}`;
+      case "duplicate_panel":
+        return `+ Copy of ${panelName(change.panelId)}`;
       case "remove_placeholder":
         return `− Remove ${imageName(change.imageId, change.panelId)}`;
       case "add_image":
@@ -723,6 +877,10 @@ const isNextList = (value: unknown) => value === undefined || value === null || 
 const BUBBLE_TYPES: BubbleType[] = ["rect", "rounded", "circle"];
 
 function isValidChange(raw: unknown): raw is LayoutChange {
+  // Only Auto mode may touch final art, and it never leaves its changes in the list.
+  if (isRecord(raw) && raw.force !== undefined) {
+    return false;
+  }
   if (!isRecord(raw) || !isStr(raw.op)) {
     return false;
   }
@@ -748,6 +906,18 @@ function isValidChange(raw: unknown): raw is LayoutChange {
       return isStr(raw.imageId) && isStr(raw.name) && isBox(raw);
     case "replace_image":
       return isStr(raw.imageId) && isStr(raw.name) && isStr(raw.oldName) && hasBefore;
+    case "remove_image":
+      return isStr(raw.imageId) && isStr(raw.name) && hasBefore;
+    case "duplicate_image":
+      return isStr(raw.imageId) && isStr(raw.newImageId);
+    case "order_image":
+      return isStr(raw.imageId) && isStr(raw.to);
+    case "move_image":
+      return isStr(raw.imageId);
+    case "split_panel":
+      return isStr(raw.panelId) && isNum(raw.rows) && isNum(raw.cols) && Array.isArray(raw.newPanelIds) && raw.newPanelIds.every(isStr) && hasBefore;
+    case "duplicate_panel":
+      return isStr(raw.panelId) && isStr(raw.newPanelId);
     case "set_chapter":
       return typeof raw.chapter === "boolean";
     case "split_path":

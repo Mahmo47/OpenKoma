@@ -177,19 +177,35 @@ export type TextSuggestion = ClaudeSuggestionBase & {
 
 export type LayoutBox = { x: number; y: number; width: number; height: number };
 
+/** How a panel looks, apart from its place. */
+export type PanelStyle = Pick<Panel, "shape" | "borderWidth" | "borderColor" | "borderRadius" | "gap">;
+
+/** How a text box looks, apart from its place and text. `tailTo`: the page point its tail points at (null: no tail). */
+export type TextStyle = Pick<
+  Bubble,
+  "type" | "direction" | "fontSize" | "fontFamily" | "textColor" | "background" | "borderColor" | "borderWidth"
+> & { tailTo: BubbleTail | null };
+
+/** How an image looks, apart from its place. `crop`: the part of the picture to show (null: all of it). */
+export type ImageStyle = Pick<ImageItem, "name" | "flipX" | "flipY" | "opacity"> & {
+  temporary: boolean;
+  fill: true;
+  crop: CropConfig | null;
+};
+
 /**
  * One change of a layout suggestion. Existing items are named by id; `before` keeps how they looked when Claude
  * made the suggestion, to tell when the user changed them since. Images inside a panel use the panel's coordinates.
  */
 export type LayoutChange =
-  | ({ op: "add_panel"; panelId: string; rotation?: number } & LayoutBox)
-  | { op: "update_panel"; panelId: string; patch: Partial<LayoutBox & { rotation: number }>; before: LayoutBox & { rotation: number } }
-  | { op: "remove_panel"; panelId: string; before: LayoutBox & { rotation: number } }
-  | ({ op: "add_text"; bubbleId: string; text: string; shape: BubbleType; fontSize?: number; tail?: { x: number; y: number } } & LayoutBox)
+  | ({ op: "add_panel"; panelId: string; rotation?: number; style?: Partial<PanelStyle> } & LayoutBox)
+  | { op: "update_panel"; panelId: string; patch: Partial<LayoutBox & { rotation: number } & PanelStyle>; before: LayoutBox & { rotation: number } }
+  | { op: "remove_panel"; panelId: string; before: LayoutBox & { rotation: number }; force?: boolean }
+  | ({ op: "add_text"; bubbleId: string; text: string; shape: BubbleType; fontSize?: number; tail?: { x: number; y: number }; style?: Partial<TextStyle> } & LayoutBox)
   | {
       op: "update_text";
       bubbleId: string;
-      patch: Partial<LayoutBox & { text: string; fontSize: number }>;
+      patch: Partial<LayoutBox & { text: string } & TextStyle>;
       before: LayoutBox & { text: string; fontSize?: number };
     }
   | { op: "remove_text"; bubbleId: string; before: LayoutBox & { text: string } }
@@ -198,7 +214,7 @@ export type LayoutChange =
       op: "update_image";
       imageId: string;
       panelId?: string;
-      patch: Partial<LayoutBox & { rotation: number }>;
+      patch: Partial<LayoutBox & { rotation: number } & ImageStyle>;
       before: LayoutBox & { rotation: number };
     }
   | { op: "remove_placeholder"; imageId: string; panelId?: string; before: LayoutBox }
@@ -217,7 +233,30 @@ export type LayoutChange =
       image?: PanelImage;
       temporary?: boolean;
       before: LayoutBox;
+      force?: boolean;
     }
+  /** Splits a panel into a grid. The old panel and the images in it go away. */
+  | {
+      op: "split_panel";
+      panelId: string;
+      rows: number;
+      cols: number;
+      newPanelIds: string[];
+      before: LayoutBox & { rotation: number };
+      force?: boolean;
+    }
+  /** Copies a panel with its images. Without a place, the copy lands a little offset. */
+  | { op: "duplicate_panel"; panelId: string; newPanelId: string; x?: number; y?: number }
+  /** Copies an image into the same list (its panel, or the page). */
+  | { op: "duplicate_image"; imageId: string; panelId?: string; newImageId: string; x?: number; y?: number }
+  | { op: "order_image"; imageId: string; panelId?: string; to: "front" | "back" | "forward" | "backward" }
+  /** Moves an image into a panel, or out onto the page (no `toPanelId`). It keeps its spot unless `box` moves it. */
+  | { op: "move_image"; imageId: string; panelId?: string; toPanelId?: string; box?: Partial<LayoutBox>; fill?: boolean }
+  /**
+   * Removes an image. `force` (here and above): also the user's final art. Only set in Auto mode, where changes are
+   * applied right away and never kept as a suggestion.
+   */
+  | { op: "remove_image"; imageId: string; panelId?: string; name: string; before: LayoutBox; force?: boolean }
   /** Turns the page into a webtoon chapter or back. Always the first change; the others count on the switched page. */
   | { op: "set_chapter"; chapter: boolean }
   /**

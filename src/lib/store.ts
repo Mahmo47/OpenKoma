@@ -12,6 +12,17 @@ import {
 } from "./colors";
 import { shouldPreserveImageTransparency } from "./imageFormat";
 import { fitInside, fitReplacementIntoBox, getFillLayout, getImageItemBox, getPanelImageLayerLayout, getPanelImageLayout } from "./panelRender";
+import {
+  cropImage,
+  fillPanelWithImage,
+  pagePointToPanel,
+  panelPointToPage,
+  reorderImage,
+  splitPanel,
+  toPageImage,
+  toPanelImage,
+  unfillImage
+} from "./pageEdits";
 import { createPlaceholderImage, normalizePlaceholderName, renamePlaceholderImage } from "./placeholderImage";
 import {
   createReadOnlyDirectory,
@@ -23,6 +34,7 @@ import {
   rememberFolder,
   RememberedFolder,
   WorkspaceFolder,
+  writeBackupFile,
   writeExportFile
 } from "./workspaceFolder";
 import {
@@ -147,6 +159,17 @@ type EditorStore = {
   setPreviewShowBefore: (showBefore: boolean) => void;
   /** Adds one layout suggestion from Claude (one undo step). */
   addLayoutSuggestion: (input: LayoutSuggestionInput) => LayoutSuggestion | undefined;
+  /**
+   * Auto mode: Claude's changes happen right away instead of waiting for Accept, and it may also change final art.
+   * Off after every reload and when another project opens.
+   */
+  claudeAuto: boolean;
+  /** Turning Auto on first saves a copy of the project into the folder's Backup subfolder. */
+  setClaudeAuto: (on: boolean) => Promise<void>;
+  /** Auto mode: applies Claude's layout changes right away (one undo step) and opens the page. Returns its id, or undefined when nothing changed. */
+  applyClaudeLayout: (input: LayoutSuggestionInput) => string | undefined;
+  /** Auto mode: puts Claude's first text option into each text box right away (one undo step). Returns how many changed. */
+  applyClaudeTexts: (inputs: TextSuggestionInput[]) => number;
   /** Adds Claude's text suggestions (one undo step). Returns the ones that were added. */
   addTextSuggestions: (inputs: TextSuggestionInput[]) => ClaudeSuggestion[];
   acceptSuggestion: (id: string, option: number) => void;
@@ -650,7 +673,8 @@ async function applyLoadedProjectJson(
     projectJsonFileHandle: handle,
     projectFileName: fileName,
     assetRefMap: {},
-    transientObjectUrls: []
+    transientObjectUrls: [],
+    claudeAuto: false
   });
   return true;
 }
@@ -696,7 +720,8 @@ async function loadFolderFormatProject(set: EditorStoreSetter, get: EditorStoreG
     projectJsonFileHandle: undefined,
     projectFileName: PROJECT_JSON_FILENAME,
     assetRefMap: materialized.runtimeAssetRefMap,
-    transientObjectUrls: materialized.objectUrls
+    transientObjectUrls: materialized.objectUrls,
+    claudeAuto: false
   });
 }
 
@@ -1812,27 +1837,6 @@ function sanitizeImageItem(item: Partial<ImageItem> | undefined): ImageItem | un
   };
 }
 
-/**
- * The image as a page image: same spot, size, and turn as it is drawn now (a panel's position and rotation included).
- * A fill image becomes a normal image of the size it is drawn at.
- */
-function toPageImage(item: ImageItem, panel: Panel | undefined): ImageItem {
-  if (!panel) {
-    return { ...item };
-  }
-  const box = getImageItemBox(item, panel);
-  const center = panelPointToPage(panel, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-  return {
-    ...item,
-    x: center.x - box.width / 2,
-    y: center.y - box.height / 2,
-    width: box.width,
-    height: box.height,
-    rotation: normalizePanelRotation((item.fill ? 0 : item.rotation) + panel.rotation),
-    fill: undefined
-  };
-}
-
 /** Adds a copy of a page-space image on top of the active page's images, moved by `offset`, and selects it. */
 function insertImageCopy(state: EditorStore, item: ImageItem, offset: number, message: string): Partial<EditorStore> | null {
   const copy: ImageItem = { ...structuredClone(item), id: uuidv4(), x: item.x + offset, y: item.y + offset };
@@ -2159,6 +2163,42 @@ function normalizeCropToRatio(
   };
 }
 
+/** The name of an undo step that Claude made in Auto mode. */
+function describeClaudeStep(text: string): string {
+  const short = text.trim().replace(/\s+/g, " ");
+  return `Claude: ${short.length > 80 ? `${short.slice(0, 80)}…` : short || "changed the page"}`;
+}
+
+/** Pictures that Claude takes from the folder are object URLs; remember them, so they are freed when another project opens. */
+function keepSuggestedPictures(state: Pick<EditorStore, "transientObjectUrls">, input: LayoutSuggestionInput): string[] {
+  return input.changes
+    .flatMap((change) => ((change.op === "add_image" || change.op === "replace_image") && change.image ? [change.image.original] : []))
+    .reduce(appendTransientObjectUrl, state.transientObjectUrls);
+}
+
+/**
+ * Saves a copy of the open project into the folder's Backup subfolder. Returns its path, or null when no folder is open
+ * that the browser can write to. Needs a click from the user when the browser has to ask for permission.
+ */
+async function backupProject(): Promise<string | null> {
+  const state = useEditorStore.getState();
+  const folder = state.workspaceFolder;
+  if (!folder?.handle) {
+    return null;
+  }
+  if (!(await ensureFolderPermission(folder.handle, true))) {
+    throw new Error(`OpenKoma may not write to ${folder.name}`);
+  }
+  const { document, unresolvedRefs } = await materializeProjectAssetsForFileExport(
+    createPersistedProjectDocument(state),
+    state.projectDirectoryHandle
+  );
+  if (unresolvedRefs.length > 0) {
+    throw new Error(`${unresolvedRefs.length} images could not be read`);
+  }
+  return writeBackupFile(folder.handle, sanitizeDownloadFilename(state.project.name), PROJECT_JSON_EXPORT_SUFFIX, JSON.stringify(document));
+}
+
 /** How a layout suggestion would change its page (for the canvas preview). */
 export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion) {
   return getLayoutPreviewWith(project, suggestion, replacePanel);
@@ -2193,76 +2233,6 @@ function replacePanel(panels: Panel[], id: string, patch: Partial<Panel>): Panel
       })
     };
   });
-}
-
-type SplitPanelGeometry = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  shape: PanelShape;
-};
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function splitPanelIntoGridGeometry(target: Panel, rows: number, cols: number, innerGap: number): SplitPanelGeometry[] {
-  const safeRows = Math.max(1, Math.floor(rows));
-  const safeCols = Math.max(1, Math.floor(cols));
-  const safeGap = Math.max(0, innerGap);
-  const availableHeight = target.height - safeGap * (safeRows - 1);
-  const rowHeight = Math.max(24, Math.floor(availableHeight / safeRows));
-  const shape = normalizePanelShape(target.shape, target.width);
-  const topLeftX = shape.topLeft * target.width;
-  const topRightX = shape.topRight * target.width;
-  const bottomLeftX = shape.bottomLeft * target.width;
-  const bottomRightX = shape.bottomRight * target.width;
-  const referenceHeight = Math.max(1, target.height);
-  const output: SplitPanelGeometry[] = [];
-
-  for (let row = 0; row < safeRows; row += 1) {
-    const rowY = row * (rowHeight + safeGap);
-    const rowBottomY = rowY + rowHeight;
-    const topRatio = clamp(rowY / referenceHeight, 0, 1);
-    const bottomRatio = clamp(rowBottomY / referenceHeight, 0, 1);
-    const rowLeftTop = lerp(topLeftX, bottomLeftX, topRatio);
-    const rowRightTop = lerp(topRightX, bottomRightX, topRatio);
-    const rowLeftBottom = lerp(topLeftX, bottomLeftX, bottomRatio);
-    const rowRightBottom = lerp(topRightX, bottomRightX, bottomRatio);
-    const availableTopWidth = rowRightTop - rowLeftTop - safeGap * (safeCols - 1);
-    const availableBottomWidth = rowRightBottom - rowLeftBottom - safeGap * (safeCols - 1);
-    const topCellWidth = Math.max(24, Math.floor(availableTopWidth / safeCols));
-    const bottomCellWidth = Math.max(24, Math.floor(availableBottomWidth / safeCols));
-
-    for (let col = 0; col < safeCols; col += 1) {
-      const topStart = rowLeftTop + col * (topCellWidth + safeGap);
-      const topEnd = topStart + topCellWidth;
-      const bottomStart = rowLeftBottom + col * (bottomCellWidth + safeGap);
-      const bottomEnd = bottomStart + bottomCellWidth;
-      const minX = Math.min(topStart, bottomStart);
-      const maxX = Math.max(topEnd, bottomEnd);
-      const width = Math.max(24, maxX - minX);
-
-      output.push({
-        x: minX,
-        y: rowY,
-        width,
-        height: rowHeight,
-        shape: normalizePanelShape(
-          {
-            topLeft: (topStart - minX) / width,
-            topRight: (topEnd - minX) / width,
-            bottomRight: (bottomEnd - minX) / width,
-            bottomLeft: (bottomStart - minX) / width
-          },
-          width
-        )
-      });
-    }
-  }
-
-  return output;
 }
 
 const PASTE_OFFSET = 40;
@@ -2334,18 +2304,6 @@ function updateImageList(project: Project, ref: ImageRef, updater: (items: Image
 
 function updateImageItem(project: Project, ref: ImageRef, updater: (item: ImageItem, panel?: Panel) => ImageItem): Project | null {
   return updateImageList(project, ref, (items, panel) => items.map((item) => (item.id === ref.imageId ? updater(item, panel) : item)));
-}
-
-/** Converts a point from a panel's own coordinates to page coordinates (rotation included, skew ignored). */
-function panelPointToPage(panel: Panel, point: { x: number; y: number }) {
-  const center = getPanelCenter(panel);
-  return rotatePointAround({ x: panel.x + point.x, y: panel.y + point.y }, center, panel.rotation);
-}
-
-function pagePointToPanel(panel: Panel, point: { x: number; y: number }) {
-  const center = getPanelCenter(panel);
-  const unrotated = rotatePointAround(point, center, -panel.rotation);
-  return { x: unrotated.x - panel.x, y: unrotated.y - panel.y };
 }
 
 /** Width and height of a newly created missing asset, in pixels. */
@@ -2653,6 +2611,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   sidebarMode: getInitialSidebarMode(),
   assetRefMap: {},
   transientObjectUrls: [],
+  claudeAuto: false,
   themeMode: getInitialThemeMode(),
   recentTextColors: getInitialRecentTextColors(),
   selection: undefined,
@@ -2700,13 +2659,78 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (!historyState) {
         return state;
       }
-      // Pictures from the folder are object URLs; they are freed when another project opens.
-      const urls = input.changes.flatMap((change) =>
-        (change.op === "add_image" || change.op === "replace_image") && change.image ? [change.image.original] : []
-      );
-      return { ...historyState, transientObjectUrls: urls.reduce(appendTransientObjectUrl, state.transientObjectUrls) };
+      return { ...historyState, transientObjectUrls: keepSuggestedPictures(state, input) };
     });
     return added;
+  },
+
+  setClaudeAuto: async (on) => {
+    if (!on) {
+      set((state) => ({ claudeAuto: false, ...withNotice(state, "Auto is off: Claude's changes wait for Accept again") }));
+      return;
+    }
+    const projectId = get().project.id;
+    let backup: string | null = null;
+    let problem = "no project folder is open that OpenKoma can write to";
+    try {
+      backup = await backupProject();
+    } catch (error) {
+      problem = error instanceof Error ? error.message : String(error);
+    }
+    if (get().project.id !== projectId) {
+      return;
+    }
+    if (
+      !backup &&
+      !window.confirm(
+        `OpenKoma could not save a backup copy: ${problem}.\n\nWith Auto on, Claude may change and delete everything in this project (Undo still works). Turn Auto on anyway?`
+      )
+    ) {
+      get().setNotice("Auto stays off");
+      return;
+    }
+    set((state) => ({
+      claudeAuto: true,
+      ...withNotice(state, `Auto is on: Claude changes the project right away${backup ? `. Backup copy: ${backup}` : " (no backup copy)"}`)
+    }));
+  },
+
+  applyClaudeLayout: (input) => {
+    let pageId: string | undefined;
+    set((state) => {
+      // The same way as a suggestion that gets accepted at once, without leaving it in the list.
+      // Opening the page is not part of the undo step, so undo shows what it takes back.
+      const start = input.pageId ? { ...state.project, activePageId: input.pageId } : state.project;
+      const suggested = addLayoutSuggestionToProject(start, input);
+      const result = acceptSuggestionsInProject(suggested.project, [{ id: suggested.added.id, option: 0 }], replacePanel);
+      const activePageId = result.newPageId ?? start.activePageId;
+      const project = { ...result.project, suggestions: state.project.suggestions, activePageId };
+      const step = describeClaudeStep(input.label || input.reason);
+      const historyState = result.count > 0 ? withHistory({ ...state, project: start }, project, step) : null;
+      if (!historyState) {
+        return state;
+      }
+      pageId = activePageId;
+      return { ...historyState, transientObjectUrls: keepSuggestedPictures(state, input), previewSuggestion: undefined, selection: undefined };
+    });
+    return pageId;
+  },
+
+  applyClaudeTexts: (inputs) => {
+    let count = 0;
+    set((state) => {
+      const suggested = addTextSuggestionsToProject(state.project, inputs);
+      const choices = suggested.added.map(({ id }) => ({ id, option: 0 }));
+      const result = acceptSuggestionsInProject(suggested.project, choices, replacePanel);
+      const project = { ...result.project, suggestions: state.project.suggestions };
+      const historyState = withHistory(state, project, describeClaudeStep(inputs[0]?.label || inputs[0]?.reason || "new text"));
+      if (!historyState) {
+        return state;
+      }
+      count = result.count;
+      return { ...historyState, previewSuggestion: undefined };
+    });
+    return count;
   },
 
   addTextSuggestions: (inputs) => {
@@ -3156,36 +3180,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         return state;
       }
 
-      const innerGap = Math.max(4, target.gap);
-      const targetCenter = getPanelCenter(target);
-      const targetRotation = normalizePanelRotation(target.rotation);
-      const childGeometry = splitPanelIntoGridGeometry(target, safeRows, safeCols, innerGap);
-
-      const children: Panel[] = [];
-      childGeometry.forEach((geometry) => {
-        const localCenter = {
-          x: target.x + geometry.x + geometry.width / 2,
-          y: target.y + geometry.y + geometry.height / 2
-        };
-        const rotatedCenter = rotatePointAround(localCenter, targetCenter, targetRotation);
-
-        children.push(
-          createPanel({
-            x: rotatedCenter.x - geometry.width / 2,
-            y: rotatedCenter.y - geometry.height / 2,
-            width: geometry.width,
-            height: geometry.height,
-            rotation: targetRotation,
-            shape: geometry.shape,
-            borderColor: target.borderColor,
-            borderRadius: target.borderRadius,
-            borderWidth: target.borderWidth,
-            gap: target.gap,
-            parentId: target.id
-          })
-        );
-      });
-
+      const children = splitPanel(target, safeRows, safeCols);
       const nextProject = updateActivePage(state.project, (page) => ({
         ...page,
         panels: [...page.panels.filter((panel) => panel.id !== target.id), ...children]
@@ -3534,7 +3529,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       const nextProject = updateImageItem(state.project, ref, (item, panel) => {
         // Changing position or size of a fill image turns it into a normal image, starting from where it is drawn.
         const movesBox = "x" in patch || "y" in patch || "width" in patch || "height" in patch || "rotation" in patch;
-        const base = movesBox && item.fill ? { ...item, ...getImageItemBox(item, panel), fill: undefined } : item;
+        const base = movesBox ? unfillImage(item, panel) : item;
         const next = sanitizeImageItem({ ...base, ...patch, id: item.id, image: item.image });
         return next ?? item;
       });
@@ -3552,16 +3547,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   moveImageOrder: (ref, direction) => {
     set((state) => {
-      const nextProject = updateImageList(state.project, ref, (items) => {
-        const list = [...items];
-        const index = list.findIndex((item) => item.id === ref.imageId);
-        const target = direction === "up" ? index + 1 : index - 1;
-        if (index < 0 || target < 0 || target >= list.length) {
-          return items;
-        }
-        [list[index], list[target]] = [list[target], list[index]];
-        return list;
-      });
+      const nextProject = updateImageList(state.project, ref, (items) => reorderImage(items, ref.imageId, direction === "up" ? "forward" : "backward"));
       if (!nextProject) {
         return state;
       }
@@ -3629,10 +3615,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (!ref.panelId) {
         return state;
       }
-      const nextProject = updateImageItem(state.project, ref, (item, panel) => {
-        const box = panel ? getFillLayout(panel, item.image) : null;
-        return { ...item, ...(box ? { x: box.x, y: box.y, width: box.width, height: box.height } : {}), rotation: 0, fill: true };
-      });
+      const nextProject = updateImageItem(state.project, ref, fillPanelWithImage);
       if (!nextProject) {
         return state;
       }
@@ -3680,13 +3663,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (!panel) {
         return { ...withNotice(state, "Move the image over a panel first, then press Move into panel") };
       }
-      const center = pagePointToPanel(panel, centerOnPage);
-      const moved: ImageItem = {
-        ...item,
-        x: center.x - item.width / 2,
-        y: center.y - item.height / 2,
-        rotation: normalizePanelRotation(item.rotation - panel.rotation)
-      };
+      const moved = toPanelImage(item, panel);
       let nextProject = updateActivePage(state.project, (entry) => ({ ...entry, images: entry.images.filter((image) => image.id !== item.id) }));
       nextProject = updateProjectPanelById(nextProject, panel.id, (entry) => ({ ...entry, images: [...entry.images, moved] })) ?? nextProject;
       const historyState = withHistory(state, nextProject, "Moved image into the panel");
@@ -3696,25 +3673,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   setImageCrop: (ref, crop) => {
     set((state) => {
-      const nextProject = updateImageItem(state.project, ref, (item) => {
-        const naturalWidth = Math.max(1, item.image.naturalWidth ?? item.width);
-        const naturalHeight = Math.max(1, item.image.naturalHeight ?? item.height);
-        const width = clamp(crop.width, 1, naturalWidth);
-        const height = clamp(crop.height, 1, naturalHeight);
-        return {
-          ...item,
-          image: {
-            ...item.image,
-            crop: {
-              x: clamp(crop.x, 0, Math.max(0, naturalWidth - width)),
-              y: clamp(crop.y, 0, Math.max(0, naturalHeight - height)),
-              width,
-              height,
-              scale: clamp(crop.scale, 0.1, 4)
-            }
-          }
-        };
-      });
+      const nextProject = updateImageItem(state.project, ref, (item) => cropImage(item, crop));
       if (!nextProject) {
         return state;
       }
@@ -3889,6 +3848,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       projectFileName: undefined,
       assetRefMap: {},
       transientObjectUrls: [],
+      claudeAuto: false,
       ...withNotice(state, `New project started. Give it a name; Save Project saves it ${folder?.handle ? `into ${folder.name}` : "as a new project"}`)
     }));
     return true;
