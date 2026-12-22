@@ -245,6 +245,32 @@ Wishes from Claude agents that worked on storyboards in OpenKoma, sorted by how 
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
 
+### Storyboard autopilot (Claude can do everything you can)
+
+Claude builds whole storyboards by itself from the scripts in the game repo. For that, the Claude link can do everything you can do in OpenKoma, and an Auto switch lets the changes happen right away.
+
+- **How to use:** turn on **Auto** in the Claude tab, then ask Claude Code for a storyboard of a scene. The pages appear while you watch. With Auto off, everything stays as today: changes to a page wait for Accept, and the new project actions (pages, save, export) are refused with a message to turn Auto on.
+- **What Claude can do with Auto on:** everything you can, including replacing or deleting final art and deleting pages.
+  - **Pages:** add, delete, reorder, duplicate, rename, open, and change the size; rename the project
+  - **Panels:** add, move, resize, rotate, skew, delete, split into a grid, border (width and color), rounded corners, gap
+  - **Text:** everything in the inspector: shape, font, size, colors, border, vertical text, speech bubble tail
+  - **Images:** add, replace, delete, move, resize, rotate, flip, fade, crop, fill panel, order, move into or out of a panel, rename, Temporary
+  - **Chapters and paths:** as today
+  - **Project:** undo, redo, save, and export as PNG, PDF, HTML, or JSON
+- **Undo:** each request from Claude is one undo step with a clear name, like "Claude: built the market scene".
+- **Images that are missing:** Claude draws a simple SVG in the style of the final art (see the game's art style guide), saves it into the project folder as "Temp - name.svg", and places it marked as Temporary. When the user says that tokens are low, Claude uses missing assets instead.
+- **Command:** `/make-storyboard <scene>` reads the script (storyboard text or dialogue JSON; answers become paths), plans the panels, builds one chapter, looks at the pictures, fixes mistakes, saves, exports, and stops for the user's review. "Next" goes on with the next scene.
+- **Exports:** the same files as the Export menu, into the folder's `Export/`.
+- **Saving:** Auto is not saved in the project. Old project files open as before.
+- **Defaults picked:**
+  - Auto is off after every reload, and shows clearly in the toolbar while it is on
+  - turning Auto on first puts a copy of the project into the folder's `Backup/`, because Claude may delete everything
+  - Claude can only save and export while a project folder is open that the browser may write to
+  - Claude never replaces an existing file in the folder's assets
+- **Stages:** 1. Auto switch, and all actions for panels, text, and images. 2. Pages and project: add, delete, reorder, undo, save, export, and new SVG files in the folder. 3. The `/make-storyboard` command.
+- **Not included:** opening another folder or project (the browser needs a click from the user), changes in the game repo (Claude only reads it), the website (the Claude link only works locally), final art.
+- **How to test:** open a copy of a project, turn Auto on, and ask for a short scene with a question and two answers. Watch the chapter appear, press Ctrl+Z, check the files in `Export/` and `Backup/`, then turn Auto off and check that changes wait for Accept again.
+
 ## Untested features
 
 New features that still need a test by hand. A feature leaves this list once it has been tried and works; it then moves to "Roadmap > Done" and gets described under "Features".
