@@ -13,8 +13,20 @@ import type {
   ProjectPage,
   TextSuggestion
 } from "../types";
+import {
+  CHAPTER_DEFAULT_WIDTH,
+  convertPage,
+  fitChapter,
+  getChapterGraph,
+  getContentBottom,
+  isChapter,
+  resetPanelNext,
+  setChoiceText,
+  setPanelNext,
+  splitAfterPanel
+} from "./chapter";
 import { fitInside, fitReplacementIntoBox, getFillLayout } from "./panelRender";
-import { createBubble, createPanel, createProjectPage } from "./project";
+import { CANVAS_PRESETS, createBubble, createCanvasFromPreset, createPanel, createProjectPage } from "./project";
 import { createPlaceholderImage } from "./placeholderImage";
 
 /** Claude's suggestions (text and layout): pure helpers used by the store, the canvas, and the Claude link. */
@@ -79,6 +91,16 @@ export function isStandIn(item: ImageItem): boolean {
   return Boolean(item.image.placeholder) || item.temporary === true;
 }
 
+/** The panels a panel leads to when that was set by hand, or null when it runs on by itself. */
+export function getManualNext(page: ProjectPage, panelId: string): string[] | null {
+  return page.flow?.next[panelId] ?? null;
+}
+
+/** The panels a suggestion adds, in order (without the extra first panel that a split sometimes makes). */
+function getNewPanelIds(changes: LayoutChange[]): string[] {
+  return changes.flatMap((change) => (change.op === "add_panel" ? [change.panelId] : change.op === "split_path" ? [change.newPanelId] : []));
+}
+
 /** Whether an existing item a change is about still looks like it did when Claude suggested the change. */
 function isChangeCurrent(page: ProjectPage, change: LayoutChange, newPanelIds: Set<string>): boolean {
   switch (change.op) {
@@ -103,6 +125,23 @@ function isChangeCurrent(page: ProjectPage, change: LayoutChange, newPanelIds: S
     case "replace_image": {
       const item = findImage(page, change.imageId, change.panelId);
       return Boolean(item && isStandIn(item) && sameBox(item, change.before));
+    }
+    case "set_chapter":
+      return isChapter(page) !== change.chapter;
+    case "split_path":
+    case "set_next":
+    case "reset_next":
+    case "set_choice": {
+      const isThere = (id: string) => newPanelIds.has(id) || page.panels.some((panel) => panel.id === id);
+      if (!isThere(change.panelId) || (change.op === "set_next" && !change.next.every(isThere))) {
+        return false;
+      }
+      if (change.before === undefined) {
+        return true;
+      }
+      return change.op === "set_choice"
+        ? (page.flow?.choices[change.panelId] ?? "") === change.before
+        : JSON.stringify(getManualNext(page, change.panelId)) === JSON.stringify(change.before);
     }
     case "add_image":
     case "add_placeholder":
@@ -129,7 +168,7 @@ export function getSuggestionState(project: Project, suggestion: ClaudeSuggestio
   if (!page) {
     return "gone";
   }
-  const newPanelIds = new Set(suggestion.changes.flatMap((change) => (change.op === "add_panel" ? [change.panelId] : [])));
+  const newPanelIds = new Set(getNewPanelIds(suggestion.changes));
   return suggestion.changes.every((change) => isChangeCurrent(page, change, newPanelIds)) ? "ok" : "outdated";
 }
 
@@ -359,6 +398,39 @@ export function applyLayoutChanges(page: ProjectPage, changes: LayoutChange[], p
         );
         break;
       }
+      case "set_chapter":
+        next = convertPage(next, change.chapter);
+        break;
+      case "split_path": {
+        if (!isChapter(next) || next.panels.some((panel) => panel.id === change.newPanelId)) {
+          break;
+        }
+        // Without a following panel, the split also makes one below, for the first path (it is made first).
+        const follows = (getChapterGraph(next).next.get(change.panelId) ?? []).length > 0;
+        const ids = follows ? [change.newPanelId] : [change.firstPanelId, change.newPanelId];
+        next = splitAfterPanel(next, change.panelId, (box) => createPanel({ ...box, id: ids.shift() }))?.page ?? next;
+        break;
+      }
+      case "set_next":
+      case "reset_next":
+      case "set_choice": {
+        const hasPanel = (id: string) => next.panels.some((panel) => panel.id === id);
+        if (!isChapter(next) || !hasPanel(change.panelId)) {
+          break;
+        }
+        if (change.op === "set_choice") {
+          next = setChoiceText(next, change.panelId, change.text);
+        } else if (change.op === "reset_next") {
+          next = resetPanelNext(next, change.panelId);
+        } else {
+          const targets = change.next.filter(hasPanel);
+          // When all of its targets are gone, leave the panel alone instead of ending the path.
+          if (targets.length > 0 || change.next.length === 0) {
+            next = setPanelNext(next, change.panelId, targets);
+          }
+        }
+        break;
+      }
     }
   }
   return next;
@@ -392,22 +464,28 @@ export type LayoutPreview = {
 function getLayoutBasePage(project: Project, suggestion: LayoutSuggestion): ProjectPage | null {
   if (suggestion.newPage) {
     const after = project.pages.find((page) => page.id === suggestion.newPage?.afterPageId) ?? project.pages[project.pages.length - 1];
-    return createProjectPage({
-      id: suggestion.newPage.pageId,
-      name: suggestion.newPage.name,
-      canvas: { ...after.canvas },
-      withDefaultPanel: false
-    });
+    const { pageId: id, name, chapter } = suggestion.newPage;
+    if (chapter) {
+      const canvas = { ...createCanvasFromPreset("custom"), width: CHAPTER_DEFAULT_WIDTH };
+      return { ...createProjectPage({ id, name, canvas, withDefaultPanel: false }), kind: "chapter" };
+    }
+    // A chapter's long canvas is no good for a normal page.
+    const canvas = isChapter(after) ? createCanvasFromPreset("A4") : { ...after.canvas };
+    return createProjectPage({ id, name, canvas, withDefaultPanel: false });
   }
   return project.pages.find((page) => page.id === suggestion.pageId) ?? null;
 }
 
 export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion, patchPanel: PanelPatcher): LayoutPreview | null {
-  const base = getLayoutBasePage(project, suggestion);
-  if (!base) {
+  const original = getLayoutBasePage(project, suggestion);
+  if (!original) {
     return null;
   }
-  const page = applyLayoutChanges(base, suggestion.changes, patchPanel);
+  // Accepting also fits a chapter's size to its content, so the preview does too.
+  const { page } = fitChapter(applyLayoutChanges(original, suggestion.changes, patchPanel));
+  // Removed items are marked where they would be on the switched page.
+  const mode = suggestion.changes.find((change) => change.op === "set_chapter");
+  const base = mode ? convertPage(original, mode.chapter) : original;
   const added: LayoutBox[] = [];
   const changed: LayoutBox[] = [];
   const removed: LayoutBox[] = [];
@@ -420,6 +498,11 @@ export function getLayoutPreview(project: Project, suggestion: LayoutSuggestion,
     switch (change.op) {
       case "add_panel":
         push(added, page.panels.find((panel) => panel.id === change.panelId));
+        break;
+      case "split_path":
+        for (const id of [change.firstPanelId, change.newPanelId]) {
+          push(added, page.panels.find((panel) => panel.id === id));
+        }
         break;
       case "update_panel":
         push(changed, page.panels.find((panel) => panel.id === change.panelId));
@@ -543,6 +626,18 @@ export function clearDecidedSuggestions(project: Project): Project {
   return { ...project, suggestions: getPendingSuggestions(project) };
 }
 
+/** What gets lost when a chapter turns back into an A4 page, for example " (its paths are lost)". */
+function describeLosses(page: ProjectPage | undefined): string {
+  if (!page || !isChapter(page)) {
+    return "";
+  }
+  const losses = [
+    page.flow ? "its paths are lost" : "",
+    getContentBottom(convertPage(page, false)) > CANVAS_PRESETS.A4.height ? "what is below the page's edge is cut off" : ""
+  ].filter(Boolean);
+  return losses.length > 0 ? ` (${losses.join(", ")})` : "";
+}
+
 /** "Rewrite text 2, font size 28 → 40" */
 function describeTextChange({ patch, before }: Extract<LayoutChange, { op: "update_text" }>, name: string): string {
   const moved = [patch.x, patch.y, patch.width, patch.height].some((value) => value !== undefined);
@@ -558,6 +653,7 @@ function describeTextChange({ patch, before }: Extract<LayoutChange, { op: "upda
 /** Short lines that describe a layout suggestion's changes, for the list. */
 export function describeLayoutChanges(project: Project, suggestion: LayoutSuggestion): string[] {
   const page = project.pages.find((entry) => entry.id === suggestion.pageId);
+  const newPanelIds = getNewPanelIds(suggestion.changes);
   const panelName = (id?: string) => {
     if (!id) {
       return "the page";
@@ -566,7 +662,7 @@ export function describeLayoutChanges(project: Project, suggestion: LayoutSugges
     if (index >= 0) {
       return `panel ${index + 1}`;
     }
-    const added = suggestion.changes.filter((change) => change.op === "add_panel").findIndex((change) => change.op === "add_panel" && change.panelId === id);
+    const added = newPanelIds.indexOf(id);
     return added >= 0 ? `new panel ${added + 1}` : "a panel";
   };
   const textName = (id: string) => {
@@ -578,12 +674,10 @@ export function describeLayoutChanges(project: Project, suggestion: LayoutSugges
     const item = list?.find((entry) => entry.id === id);
     return item ? `"${item.name}"` : "an image";
   };
-  let newPanels = 0;
   return suggestion.changes.map((change) => {
     switch (change.op) {
       case "add_panel":
-        newPanels += 1;
-        return `+ New panel ${newPanels}`;
+        return `+ New panel ${newPanelIds.indexOf(change.panelId) + 1}`;
       case "update_panel":
         return `Move/resize ${panelName(change.panelId)}`;
       case "remove_panel":
@@ -604,6 +698,18 @@ export function describeLayoutChanges(project: Project, suggestion: LayoutSugges
         return `+ Image "${change.name}" ${change.panelId ? "in" : "on"} ${panelName(change.panelId)}${change.temporary ? " (temporary)" : ""}`;
       case "replace_image":
         return `Replace "${change.oldName}" with "${change.name}"${change.temporary ? " (temporary)" : ""}`;
+      case "set_chapter":
+        return change.chapter ? "Turn the page into a webtoon chapter" : `Turn the chapter back into an A4 page${describeLosses(page)}`;
+      case "split_path":
+        return `+ Path after ${panelName(change.panelId)}, starting with ${panelName(change.newPanelId)}`;
+      case "set_next":
+        return change.next.length === 0
+          ? `End the path at ${panelName(change.panelId)}`
+          : `Lead ${panelName(change.panelId)} to ${change.next.map(panelName).join(" and ")}`;
+      case "reset_next":
+        return `Lead ${panelName(change.panelId)} to the panel below it again`;
+      case "set_choice":
+        return change.text.trim() ? `Choice text for ${panelName(change.panelId)}: "${change.text}"` : `Remove the choice text of ${panelName(change.panelId)}`;
     }
   });
 }
@@ -614,6 +720,7 @@ const isNum = (value: unknown): value is number => typeof value === "number" && 
 const isStr = (value: unknown): value is string => typeof value === "string";
 const isBox = (value: Record<string, unknown>) => isNum(value.x) && isNum(value.y) && isNum(value.width) && isNum(value.height);
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object";
+const isNextList = (value: unknown) => value === undefined || value === null || (Array.isArray(value) && value.every(isStr));
 const BUBBLE_TYPES: BubbleType[] = ["rect", "rounded", "circle"];
 
 function isValidChange(raw: unknown): raw is LayoutChange {
@@ -642,6 +749,16 @@ function isValidChange(raw: unknown): raw is LayoutChange {
       return isStr(raw.imageId) && isStr(raw.name) && isBox(raw);
     case "replace_image":
       return isStr(raw.imageId) && isStr(raw.name) && isStr(raw.oldName) && hasBefore;
+    case "set_chapter":
+      return typeof raw.chapter === "boolean";
+    case "split_path":
+      return isStr(raw.panelId) && isStr(raw.newPanelId) && isStr(raw.firstPanelId) && isNextList(raw.before);
+    case "set_next":
+      return isStr(raw.panelId) && Array.isArray(raw.next) && raw.next.every(isStr) && isNextList(raw.before);
+    case "reset_next":
+      return isStr(raw.panelId) && isNextList(raw.before);
+    case "set_choice":
+      return isStr(raw.panelId) && isStr(raw.text) && (raw.before === undefined || isStr(raw.before));
     default:
       return false;
   }
@@ -700,7 +817,7 @@ export function sanitizeSuggestions(raw: unknown, sanitizeImage: ImageSanitizer)
         : [];
       const newPage =
         isRecord(entry.newPage) && isStr(entry.newPage.pageId) && isStr(entry.newPage.name) && isStr(entry.newPage.afterPageId)
-          ? { pageId: entry.newPage.pageId, name: entry.newPage.name, afterPageId: entry.newPage.afterPageId }
+          ? { pageId: entry.newPage.pageId, name: entry.newPage.name, afterPageId: entry.newPage.afterPageId, ...(entry.newPage.chapter === true ? { chapter: true } : {}) }
           : undefined;
       if (changes.length === 0 || (!isStr(entry.pageId) && !newPage)) {
         continue;

@@ -10,12 +10,13 @@ import {
   getPendingSuggestions,
   getSuggestionPageIndex,
   getSuggestions,
+  getManualNext,
   getSuggestionState,
   isStandIn,
   TextSuggestionInput
 } from "./suggestions";
 import { isLocalSite } from "./site";
-import { useEditorStore } from "./store";
+import { getLayoutPreview, useEditorStore } from "./store";
 import { FolderFile, listWorkspaceFolder } from "./workspaceFolder";
 
 /**
@@ -515,6 +516,8 @@ type RawLayoutChange = {
   file?: unknown;
   font_size?: unknown;
   temporary?: unknown;
+  chapter?: unknown;
+  to?: unknown;
 };
 
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
@@ -535,12 +538,14 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
   if (!Array.isArray(rawChanges) || rawChanges.length === 0) {
     throw new Error("No changes were given.");
   }
-  const newPageInput = newPageRaw && typeof newPageRaw === "object" ? (newPageRaw as { after_page?: unknown; name?: unknown }) : undefined;
+  const newPageInput = newPageRaw && typeof newPageRaw === "object" ? (newPageRaw as { after_page?: unknown; name?: unknown; chapter?: unknown }) : undefined;
   const basePage: ProjectPage | undefined = newPageInput ? undefined : findPage(project, pageRef);
   const afterPage = newPageInput ? findPage(project, newPageInput.after_page) : undefined;
   const problems: string[] = [];
   const refs = new Map<string, string>();
   const changes: LayoutChange[] = [];
+  const newPageIsChapter = newPageInput?.chapter === true;
+  let onChapter = basePage ? isChapter(basePage) : newPageIsChapter;
 
   const panelIdOf = (value: unknown, where: string): string | undefined => {
     if (typeof value === "string" && refs.has(value)) {
@@ -692,6 +697,68 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
         changes.push({ op: "add_placeholder", imageId: uuidv4(), name: raw.name.trim(), ...(panelId ? { panelId } : {}), ...box });
         return;
       }
+      case "set_chapter": {
+        if (typeof raw.chapter !== "boolean") {
+          problems.push(`${where}: chapter must be true or false`);
+        } else if (!basePage) {
+          problems.push(`${where}: for a new page, set chapter in new_page instead`);
+        } else if (index !== 0) {
+          problems.push(`${where}: it must be the first change, because the other positions count on the switched page`);
+        } else if (onChapter === raw.chapter) {
+          problems.push(`${where}: the page is ${raw.chapter ? "already a chapter" : "not a chapter"}`);
+        } else {
+          onChapter = raw.chapter;
+          changes.push({ op: "set_chapter", chapter: raw.chapter });
+        }
+        return;
+      }
+      case "split_path":
+      case "set_next":
+      case "reset_next":
+      case "set_choice": {
+        if (!onChapter) {
+          problems.push(`${where}: paths only work in webtoon chapters (use set_chapter first)`);
+          return;
+        }
+        const panelId = panelIdOf(raw.panel, where);
+        if (!panelId) {
+          return;
+        }
+        const isExisting = basePage?.panels.some((panel) => panel.id === panelId);
+        const before = basePage && isExisting ? { before: getManualNext(basePage, panelId) } : {};
+        if (raw.op === "split_path") {
+          const newPanelId = uuidv4();
+          if (typeof raw.ref === "string" && raw.ref) {
+            refs.set(raw.ref, newPanelId);
+          }
+          changes.push({ op: "split_path", panelId, newPanelId, firstPanelId: uuidv4(), ...before });
+        } else if (raw.op === "reset_next") {
+          changes.push({ op: "reset_next", panelId, ...before });
+        } else if (raw.op === "set_choice") {
+          if (typeof raw.text !== "string") {
+            problems.push(`${where}: text is needed (empty removes the choice text)`);
+            return;
+          }
+          changes.push({
+            op: "set_choice",
+            panelId,
+            text: raw.text.trim().slice(0, 200),
+            ...(basePage && isExisting ? { before: basePage.flow?.choices[panelId] ?? "" } : {})
+          });
+        } else {
+          if (!Array.isArray(raw.to)) {
+            problems.push(`${where}: "to" is needed (a list of panels; an empty list ends the path)`);
+            return;
+          }
+          const next = raw.to.map((target) => panelIdOf(target, where));
+          if (next.includes(panelId)) {
+            problems.push(`${where}: a panel cannot lead to itself`);
+            return;
+          }
+          changes.push({ op: "set_next", panelId, next: [...new Set(next.filter((id): id is string => Boolean(id)))], ...before });
+        }
+        return;
+      }
       case "add_image": {
         const picture = pictureOf(raw, where);
         const inPanel = raw.panel !== undefined && raw.panel !== null;
@@ -781,7 +848,8 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
           newPage: {
             pageId: uuidv4(),
             name: typeof newPageInput?.name === "string" && newPageInput.name.trim() ? newPageInput.name.trim() : `Page ${project.pages.length + 1}`,
-            afterPageId: afterPage.id
+            afterPageId: afterPage.id,
+            ...(newPageIsChapter ? { chapter: true } : {})
           }
         }
       : {}),
@@ -790,9 +858,17 @@ function suggestLayout(project: Project, params: Record<string, unknown> | undef
     label: typeof label === "string" ? label : undefined
   });
   useEditorStore.getState().setSidebarMode("claude");
+  // Where the new panels end up, so Claude can place text on them in its next suggestion.
+  const preview = added ? getLayoutPreview(useEditorStore.getState().project, added) : null;
+  const newPanels = [...refs].flatMap(([ref, id]) => {
+    const panel = preview?.page.panels.find((entry) => entry.id === id);
+    return panel ? [{ ref, x: round(panel.x), y: round(panel.y), width: round(panel.width), height: round(panel.height) }] : [];
+  });
   return {
     added: added ? 1 : 0,
     changes: changes.length,
+    ...(preview ? { pageSizeAfter: `${preview.page.canvas.width}x${preview.page.canvas.height}` } : {}),
+    ...(newPanels.length > 0 ? { newPanels } : {}),
     note: "The layout suggestion is in the Claude list in OpenKoma. The user previews it (Before/After) and accepts or rejects it as a whole."
   };
 }

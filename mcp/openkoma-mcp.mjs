@@ -300,6 +300,10 @@ server.registerTool(
       "add_placeholder (name of the missing art, x, y, width, height, optional panel), update_image (image, optional panel, + any of x, y, width, height, rotation), remove_placeholder (image, optional panel; only missing assets, never the user's art),",
       "add_image (file = a path from list_folder_images; with panel and no box it covers the panel, otherwise give x, y, width, height and it fits inside that box without stretching), replace_image (image, optional panel, file; only missing assets and temporary images, never the user's final art; place and size stay).",
       "Set temporary: true on add_image or replace_image only when the picture is a stand-in, such as a rough sketch, that still has to be replaced by final art.",
+      "Webtoon chapters: set_chapter (chapter true|false) turns the page into an 800 px wide chapter or back into an A4 page (paths are lost then). It must be the first change; everything on the page is scaled by new width / old width, and all other positions in the suggestion count on the switched page. For a new page, use new_page.chapter instead.",
+      "Paths, only in chapters: a panel leads to the next one below it in its column by itself. Column 1 is x 0-800, and each further column starts 880 px to the right; panels usually sit 40 px in from the column's sides, 40 px apart.",
+      "split_path (panel, optional ref) adds one more path after a panel, starting with a new 720x540 panel in a free column beside it (its first path is the panel that follows, or a new one below); the answer says where the panel with the ref is.",
+      "set_next (panel, to = list of panels) sets where a panel leads: several = the reader chooses, one = it joins there, empty = the path ends. It may lead back to an earlier panel. reset_next (panel) lets it run on by itself again. set_choice (panel, text) sets the choice text of the path that starts with that panel (at a split).",
       "If any change is invalid, nothing is suggested and the answer lists the problems."
     ].join(" "),
     inputSchema: {
@@ -309,7 +313,8 @@ server.registerTool(
       new_page: z
         .object({
           after_page: z.string().optional().describe("Page number or name the new page goes after (default: the open page)."),
-          name: z.string().optional()
+          name: z.string().optional(),
+          chapter: z.boolean().optional().describe("true: the new page is a webtoon chapter (800 px wide).")
         })
         .optional()
         .describe("Set to suggest a new, empty page instead; the changes then add its panels, text, and placeholders."),
@@ -327,9 +332,14 @@ server.registerTool(
               "update_image",
               "remove_placeholder",
               "add_image",
-              "replace_image"
+              "replace_image",
+              "set_chapter",
+              "split_path",
+              "set_next",
+              "reset_next",
+              "set_choice"
             ]),
-            ref: z.string().optional().describe("add_panel only: a name for the new panel, so later changes can put placeholders in it."),
+            ref: z.string().optional().describe("add_panel and split_path: a name for the new panel, so later changes can put images in it or connect it."),
             panel: panelRef.optional(),
             text_box: z.number().int().min(1).optional(),
             image: z.number().int().min(1).optional(),
@@ -344,6 +354,8 @@ server.registerTool(
             name: z.string().optional(),
             file: z.string().optional().describe("add_image and replace_image: path of an image in the project folder."),
             font_size: z.number().min(8).optional().describe("add_text and update_text."),
+            chapter: z.boolean().optional().describe("set_chapter: true for a webtoon chapter, false for a normal page."),
+            to: z.array(panelRef).optional().describe("set_next: the panels it leads to, in order."),
             temporary: z.boolean().optional().describe("add_image and replace_image: mark it as a stand-in to be replaced later.")
           })
         )

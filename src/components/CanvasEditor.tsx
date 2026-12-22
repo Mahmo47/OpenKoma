@@ -423,16 +423,6 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   // PNG/PDF of a chapter with paths: show notes where other paths split off and join the main path.
   const [showPathNotes, setShowPathNotes] = useState(false);
 
-  // Chapters with paths: lines between connected panels, choice texts, column gaps (editor only), and export notes.
-  const chapterPaths = useMemo(() => {
-    if (!hasPaths(activePage)) {
-      return null;
-    }
-    const page = activePage;
-    const gaps = Array.from({ length: getLaneCount(page) - 1 }, (_, index) => getLaneX(page, index + 1) - CHAPTER_LANE_GAP);
-    return { gaps, ...getPathLines(page), notes: getMainPathNotes(page) };
-  }, [activePage]);
-
   // Esc stops waiting for the panel to connect to.
   useEffect(() => {
     if (!connectFromPanelId) {
@@ -448,6 +438,16 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
   }, [connectFromPanelId, setConnectFrom]);
   const shownLayoutPreview = isExporting ? undefined : layoutPreview;
   const renderPage = shownLayoutPreview?.page ?? activePage;
+
+  // Chapters with paths: lines between connected panels, choice texts, column gaps (editor only), and export notes.
+  const chapterPaths = useMemo(() => {
+    if (!hasPaths(renderPage)) {
+      return null;
+    }
+    const page = renderPage;
+    const gaps = Array.from({ length: getLaneCount(page) - 1 }, (_, index) => getLaneX(page, index + 1) - CHAPTER_LANE_GAP);
+    return { gaps, ...getPathLines(page), notes: getMainPathNotes(page) };
+  }, [renderPage]);
 
   const [draftRect, setDraftRect] = useState<DraftRect | null>(null);
   const [draftStart, setDraftStart] = useState<{ x: number; y: number } | null>(null);
@@ -1078,11 +1078,12 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
       return;
     }
     // A chapter is a long strip: fit its width and scroll down.
-    const next = isChapter(activePage)
-      ? availableWidth / activePage.canvas.width
-      : Math.min(availableWidth / activePage.canvas.width, availableHeight / activePage.canvas.height);
+    const next = isChapter(renderPage)
+      ? availableWidth / renderPage.canvas.width
+      : Math.min(availableWidth / renderPage.canvas.width, availableHeight / renderPage.canvas.height);
     setZoom(clampZoom(Math.floor(next * 100) / 100));
-  }, [activePage]);
+    // Before / After of a suggestion only fits again when the page's size differs.
+  }, [activePage, isChapter(renderPage), renderPage.canvas.width, renderPage.canvas.height]);
 
   // Browsers cannot draw canvases taller (or wider) than about 32,000 pixels. A long chapter on a sharp screen or zoomed
   // in would go blank, so lower the drawing sharpness just enough to stay under that.
@@ -1091,7 +1092,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
     if (!stage) {
       return;
     }
-    const longestSide = Math.max(activePage.canvas.width, activePage.canvas.height) * zoom;
+    const longestSide = Math.max(renderPage.canvas.width, renderPage.canvas.height) * zoom;
     const ratio = Math.min(window.devicePixelRatio || 1, 32000 / Math.max(1, longestSide));
     stage.getLayers().forEach((layer) => {
       if (Math.abs(layer.getCanvas().getPixelRatio() - ratio) > 0.001) {
@@ -1099,7 +1100,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
         layer.batchDraw();
       }
     });
-  }, [zoom, activePage.canvas.width, activePage.canvas.height, shownLayoutPreview]);
+  }, [zoom, renderPage.canvas.width, renderPage.canvas.height, shownLayoutPreview]);
 
   // Fit the page into view on start and whenever the page size changes (before paint, so there is no zoom flicker).
   useLayoutEffect(() => {
@@ -1291,14 +1292,14 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             }}
             onDrop={handleImageDrop}
             style={{
-              width: Math.ceil(activePage.canvas.width * zoom),
-              height: Math.ceil(activePage.canvas.height * zoom)
+              width: Math.ceil(renderPage.canvas.width * zoom),
+              height: Math.ceil(renderPage.canvas.height * zoom)
             }}
           >
             <Stage
               ref={stageRef}
-              width={Math.ceil(activePage.canvas.width * zoom)}
-              height={Math.ceil(activePage.canvas.height * zoom)}
+              width={Math.ceil(renderPage.canvas.width * zoom)}
+              height={Math.ceil(renderPage.canvas.height * zoom)}
               scaleX={zoom}
               scaleY={zoom}
               onMouseDown={handleMouseDown}
@@ -1307,7 +1308,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
               className="bg-slate-200"
             >
               <Layer listening={!shownLayoutPreview}>
-                <Rect name="canvas-bg" x={0} y={0} width={activePage.canvas.width} height={activePage.canvas.height} fill="#f8fafc" />
+                <Rect name="canvas-bg" x={0} y={0} width={renderPage.canvas.width} height={renderPage.canvas.height} fill="#f8fafc" />
 
                 {renderPage.panels.map((panel) => {
                   const selected = !isExporting && selection?.kind === "panel" && selection.id === panel.id;
@@ -1598,11 +1599,11 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
                   }}
                 />
               </Layer>
-              {chapterPaths && !isExporting && !shownLayoutPreview ? (
+              {chapterPaths && !isExporting ? (
                 // Chapter paths (editor only): column gaps, lines between connected panels, choice texts, and path ends.
                 <Layer listening={false}>
                   {chapterPaths.gaps.map((x) => (
-                    <Rect key={`gap-${x}`} x={x} y={0} width={CHAPTER_LANE_GAP} height={activePage.canvas.height} fill="rgba(100,116,139,0.14)" />
+                    <Rect key={`gap-${x}`} x={x} y={0} width={CHAPTER_LANE_GAP} height={renderPage.canvas.height} fill="rgba(100,116,139,0.14)" />
                   ))}
                   {chapterPaths.links.map((link) => (
                     <Arrow

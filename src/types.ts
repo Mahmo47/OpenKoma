@@ -217,7 +217,21 @@ export type LayoutChange =
       image?: PanelImage;
       temporary?: boolean;
       before: LayoutBox;
-    };
+    }
+  /** Turns the page into a webtoon chapter or back. Always the first change; the others count on the switched page. */
+  | { op: "set_chapter"; chapter: boolean }
+  /**
+   * Chapters: one more path after a panel, starting with the new panel in a free column. When no panel follows yet,
+   * `firstPanelId` is the new panel below it, for the first path. `before` (here and below): the panels it led to when
+   * set by hand, null when it ran on by itself; left out for panels that come with the suggestion.
+   */
+  | { op: "split_path"; panelId: string; newPanelId: string; firstPanelId: string; before?: string[] | null }
+  /** Chapters: sets which panels a panel leads to (empty: the path ends there). */
+  | { op: "set_next"; panelId: string; next: string[]; before?: string[] | null }
+  /** Chapters: the panel leads to the one below it again, by itself. */
+  | { op: "reset_next"; panelId: string; before?: string[] | null }
+  /** Chapters: the choice text for the path that starts with a panel. */
+  | { op: "set_choice"; panelId: string; text: string; before?: string };
 
 /** Changes to one page's layout (or a new page), accepted or rejected as a whole. */
 export type LayoutSuggestion = ClaudeSuggestionBase & {
@@ -225,7 +239,7 @@ export type LayoutSuggestion = ClaudeSuggestionBase & {
   /** The page to change. Left out when the suggestion adds a new page. */
   pageId?: string;
   /** Set when the suggestion adds a page: it goes after `afterPageId` (or at the end when that page is gone). */
-  newPage?: { pageId: string; name: string; afterPageId: string };
+  newPage?: { pageId: string; name: string; afterPageId: string; /** The new page is a webtoon chapter. */ chapter?: boolean };
   changes: LayoutChange[];
 };
 

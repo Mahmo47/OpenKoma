@@ -26,7 +26,6 @@ import {
   writeExportFile
 } from "./workspaceFolder";
 import {
-  CANVAS_PRESETS,
   clamp,
   createBubble as createBubbleFactory,
   createCanvasFromPreset,
@@ -54,16 +53,16 @@ import {
 } from "../types";
 
 import {
-  CHAPTER_DEFAULT_WIDTH,
   CHAPTER_MAX_HEIGHT,
+  convertPage,
   fitChapterHeights,
   getChapterGraph,
   getLaneAt,
   getNextLanePanelBox,
   getPanelLane,
   isChapter,
+  resetPanelNext as resetFlowNext,
   sanitizeFlow,
-  scalePageContent,
   setChoiceText,
   setLaneWidth,
   setPanelNext as setFlowNext,
@@ -2870,17 +2869,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (isChapter(page) === chapter) {
         return state;
       }
-      const a4 = CANVAS_PRESETS.A4;
-      const nextWidth = chapter ? CHAPTER_DEFAULT_WIDTH : a4.width;
-      const factor = nextWidth / page.canvas.width;
-      const nextProject = updateActivePage(state.project, (entry) => {
-        const scaled = scalePageContent(entry, factor);
-        // Paths only exist in chapters; a page turned back keeps its panels but not the connections.
-        const { kind: _kind, laneWidth: _laneWidth, flow: _flow, ...rest } = scaled;
-        return chapter
-          ? { ...rest, kind: "chapter", canvas: { ...entry.canvas, width: nextWidth, preset: "custom" } }
-          : { ...rest, canvas: { ...entry.canvas, width: a4.width, height: a4.height, preset: "A4", dpi: a4.dpi } };
-      });
+      const nextProject = updateActivePage(state.project, (entry) => convertPage(entry, chapter));
       return withHistory(state, nextProject, chapter ? "Turned the page into a webtoon chapter" : "Turned the chapter back into a page") ?? state;
     });
   },
@@ -2930,13 +2919,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   resetPanelNext: (panelId) => {
     set((state) => {
-      const nextProject = updateActivePage(state.project, (entry) => {
-        if (!entry.flow || !(panelId in entry.flow.next)) {
-          return entry;
-        }
-        const { [panelId]: _removed, ...next } = entry.flow.next;
-        return { ...entry, flow: { ...entry.flow, next } };
-      });
+      const nextProject = updateActivePage(state.project, (entry) => resetFlowNext(entry, panelId));
       return withHistory(state, nextProject, "The panel leads to the panel below it again") ?? state;
     });
   },

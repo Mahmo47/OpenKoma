@@ -1,5 +1,6 @@
 import type { Bubble, ChapterFlow, ImageItem, Panel, Project, ProjectPage } from "../types";
 import { getPanelCanvasPoint, getPanelLocalPoints } from "./panelGeometry";
+import { CANVAS_PRESETS } from "./project";
 
 /**
  * Webtoon chapters: pages that are one long vertical strip. Their height follows their content,
@@ -106,19 +107,25 @@ export function fitChapterHeights(project: Project): { project: Project; overLim
   let changed = false;
   let overLimit = false;
   const pages = project.pages.map((page) => {
-    if (!isChapter(page)) {
-      return page;
-    }
-    const widthFitted = fitChapterWidth(page);
-    const fit = getChapterHeight(widthFitted);
+    const fit = fitChapter(page);
     overLimit = overLimit || fit.overLimit;
-    if (fit.height === widthFitted.canvas.height && widthFitted === page) {
-      return page;
-    }
-    changed = true;
-    return { ...widthFitted, canvas: { ...widthFitted.canvas, height: fit.height } };
+    changed = changed || fit.page !== page;
+    return fit.page;
   });
   return { project: changed ? { ...project, pages } : project, overLimit };
+}
+
+/** Sets one chapter's width and height to fit its content. Returns the same page when nothing changed. */
+export function fitChapter(page: ProjectPage): { page: ProjectPage; overLimit: boolean } {
+  if (!isChapter(page)) {
+    return { page, overLimit: false };
+  }
+  const widthFitted = fitChapterWidth(page);
+  const { height, overLimit } = getChapterHeight(widthFitted);
+  if (height === widthFitted.canvas.height && widthFitted === page) {
+    return { page, overLimit };
+  }
+  return { page: { ...widthFitted, canvas: { ...widthFitted.canvas, height } }, overLimit };
 }
 
 const scaleBox = <T extends { x: number; y: number; width: number; height: number }>(box: T, factor: number): T => ({
@@ -150,6 +157,20 @@ export function scalePageContent(page: ProjectPage, factor: number): ProjectPage
       tail: bubble.tail ? { x: bubble.tail.x * factor, y: bubble.tail.y * factor, width: bubble.tail.width * factor } : undefined
     }))
   };
+}
+
+/** Turns a page into a webtoon chapter (800 px wide) or back into an A4 page, scaling its content to fit. */
+export function convertPage(page: ProjectPage, chapter: boolean): ProjectPage {
+  if (isChapter(page) === chapter) {
+    return page;
+  }
+  const a4 = CANVAS_PRESETS.A4;
+  const width = chapter ? CHAPTER_DEFAULT_WIDTH : a4.width;
+  // Paths only exist in chapters; a page turned back keeps its panels but not the connections.
+  const { kind: _kind, laneWidth: _laneWidth, flow: _flow, ...rest } = scalePageContent(page, width / page.canvas.width);
+  return chapter
+    ? { ...rest, kind: "chapter", canvas: { ...page.canvas, width, preset: "custom" } }
+    : { ...rest, canvas: { ...page.canvas, width: a4.width, height: a4.height, preset: "A4", dpi: a4.dpi } };
 }
 
 /* ------------------------------------------------------------------------------------------------------------------
@@ -531,6 +552,15 @@ export function splitAfterPanel(
 /** Sets the panels a panel leads to by hand. */
 export function setPanelNext(page: ProjectPage, panelId: string, targets: string[]): ProjectPage {
   return { ...page, flow: { next: { ...(page.flow?.next ?? {}), [panelId]: targets }, choices: page.flow?.choices ?? {} } };
+}
+
+/** Lets a panel lead to the next panel below it again, by itself. */
+export function resetPanelNext(page: ProjectPage, panelId: string): ProjectPage {
+  if (!page.flow || !(panelId in page.flow.next)) {
+    return page;
+  }
+  const { [panelId]: _removed, ...next } = page.flow.next;
+  return { ...page, flow: { ...page.flow, next } };
 }
 
 /** Sets the choice text of the path that starts with a panel. */
