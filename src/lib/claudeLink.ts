@@ -30,9 +30,11 @@ import {
   LayoutSuggestionInput,
   TextSuggestionInput
 } from "./suggestions";
+import { applyPageChanges, prepareSvg } from "./claudeProject";
 import { isLocalSite } from "./site";
-import { getLayoutPreview, useEditorStore } from "./store";
-import { FolderFile, listWorkspaceFolder } from "./workspaceFolder";
+import { waitForStageRefresh } from "./stageRefresh";
+import { getLayoutPreview, SavedExport, selectHasUnsavedChanges, useEditorStore } from "./store";
+import { ensureFolderPermission, FolderFile, listWorkspaceFolder, writeNewAsset } from "./workspaceFolder";
 
 /**
  * The live link to the Claude MCP server (`mcp/openkoma-mcp.mjs`), which Claude Code starts on this computer.
@@ -74,9 +76,19 @@ export function setPagePictureProvider(provider: PagePictureProvider | null) {
   pagePictureProvider = provider;
 }
 
+/** Exports the open page or all pages, like the Export menu. Set by the app. Returns the files, or none when it failed. */
+export type ExportProvider = (format: "png" | "pdf" | "html", scope: "current" | "all") => Promise<SavedExport[]>;
+
+let exportProvider: ExportProvider | null = null;
+
+export function setExportProvider(provider: ExportProvider | null) {
+  exportProvider = provider;
+}
+
 type LinkRequest = { id: number; method: string; params?: Record<string, unknown> };
 
 let started = false;
+let lastRequest: Promise<unknown> = Promise.resolve();
 
 /** Starts connecting to the Claude MCP server. Safe to call more than once. Does nothing on the website (it only works locally). */
 export function startClaudeLink() {
@@ -117,7 +129,10 @@ function connect() {
     if (typeof request.id !== "number" || typeof request.method !== "string") {
       return;
     }
-    void handleRequest(request).then(
+    // One after the other: pictures and exports open other pages for a moment, which must not mix with changes.
+    const answer = lastRequest.then(() => handleRequest(request));
+    lastRequest = answer.catch(() => undefined);
+    void answer.then(
       (result) => socket.send(JSON.stringify({ id: request.id, result })),
       (error: unknown) =>
         socket.send(JSON.stringify({ id: request.id, error: error instanceof Error ? error.message : String(error) }))
@@ -162,6 +177,16 @@ async function handleRequest(request: LinkRequest): Promise<unknown> {
       return listFolderImages(request.params);
     case "folder_image_picture":
       return folderImagePicture(request.params);
+    case "edit_pages":
+      return editPages(project, request.params);
+    case "undo_redo":
+      return undoRedo(request.params);
+    case "save_project":
+      return saveProject();
+    case "export_project":
+      return exportProject(project, request.params);
+    case "add_temp_drawing":
+      return addTempDrawing(request.params);
     case "list_suggestions":
       return listSuggestions(project);
     default:
@@ -204,6 +229,8 @@ function describeProject(project: Project) {
     auto: useEditorStore.getState().claudeAuto
       ? "on: your changes happen right away, and you may also change final art"
       : "off: your changes wait in OpenKoma until the user accepts them",
+    folder: useEditorStore.getState().workspaceFolder?.name ?? "none open",
+    unsavedChanges: selectHasUnsavedChanges(useEditorStore.getState()),
     openPage: pageLabel(project, project.pages.find((page) => page.id === project.activePageId) ?? project.pages[0]),
     pages: project.pages.map((page, index) => ({
       number: index + 1,
@@ -395,6 +422,154 @@ function suggestText(project: Project, params: Record<string, unknown> | undefin
     added: added.length,
     ...(problems.length > 0 ? { problems } : {}),
     note: added.length > 0 ? "The suggestions are in the Claude list in OpenKoma. The user accepts or rejects them there." : undefined
+  };
+}
+
+/* ---------- Auto mode: pages, undo, saving, and exports ---------- */
+
+function requireAuto() {
+  if (!useEditorStore.getState().claudeAuto) {
+    throw new Error("This only works with Auto on. Ask the user to turn on Auto in OpenKoma's Claude tab.");
+  }
+}
+
+/** The open folder, when the browser may write to it without asking (asking needs a click from the user). */
+async function getWritableFolder(): Promise<FileSystemDirectoryHandle> {
+  const { workspaceFolder, projectJsonFileHandle, projectDirectoryHandle } = useEditorStore.getState();
+  if (!workspaceFolder?.handle) {
+    throw new Error("No project folder is open that OpenKoma can write to. Ask the user to open one with Open Folder in the Folder tab.");
+  }
+  for (const handle of [workspaceFolder.handle, projectJsonFileHandle, projectDirectoryHandle]) {
+    if (handle && !(await ensureFolderPermission(handle, false))) {
+      throw new Error(`The browser does not let OpenKoma write to "${handle.name}" yet. Ask the user to press Save Project once and allow it.`);
+    }
+  }
+  return workspaceFolder.handle;
+}
+
+function editPages(project: Project, params: Record<string, unknown> | undefined) {
+  requireAuto();
+  const result = applyPageChanges(project, params?.changes, (ref) => findPage(project, ref));
+  const label = typeof params?.label === "string" ? params.label : "changed the pages";
+  if (!useEditorStore.getState().applyClaudePages(result.project, label)) {
+    throw new Error("Nothing changed: the project already looks like this.");
+  }
+  return { ...describeProject(useEditorStore.getState().project), note: "Done, as one undo step. These are the pages now." };
+}
+
+/** The most steps one call may undo or redo. */
+const MAX_UNDO_STEPS = 50;
+
+function undoRedo(params: Record<string, unknown> | undefined) {
+  requireAuto();
+  const redo = params?.action === "redo";
+  const steps = Math.max(1, Math.min(MAX_UNDO_STEPS, Math.floor(num(params?.steps) ?? 1)));
+  const done: string[] = [];
+  for (let step = 0; step < steps; step += 1) {
+    const state = useEditorStore.getState();
+    const entry = redo ? state.historyFuture[0] : state.historyPast[state.historyPast.length - 1];
+    if (!entry) {
+      break;
+    }
+    if (redo) {
+      state.redo();
+    } else {
+      state.undo();
+    }
+    done.push(entry.message);
+  }
+  if (done.length === 0) {
+    throw new Error(`There is nothing to ${redo ? "redo" : "undo"}.`);
+  }
+  const { historyPast, historyFuture } = useEditorStore.getState();
+  return {
+    [redo ? "redone" : "undone"]: done,
+    nextUndo: historyPast[historyPast.length - 1]?.message ?? "nothing",
+    nextRedo: historyFuture[0]?.message ?? "nothing"
+  };
+}
+
+async function saveProject() {
+  requireAuto();
+  await getWritableFolder();
+  if (useEditorStore.getState().busy.savingProject) {
+    throw new Error("OpenKoma is saving right now. Try again in a moment.");
+  }
+  const saved = await useEditorStore.getState().saveProject();
+  const state = useEditorStore.getState();
+  if (!saved) {
+    throw new Error(`The project was not saved: ${state.notice}`);
+  }
+  return { saved: state.projectFileName ?? state.project.name, folder: state.workspaceFolder?.name };
+}
+
+async function exportProject(project: Project, params: Record<string, unknown> | undefined) {
+  requireAuto();
+  await getWritableFolder();
+  const formats = (Array.isArray(params?.formats) ? params.formats : []).filter(
+    (format): format is "png" | "pdf" | "html" | "json" => format === "png" || format === "pdf" || format === "html" || format === "json"
+  );
+  if (formats.length === 0) {
+    throw new Error("formats is needed: png, pdf, html, or json.");
+  }
+  const page = params?.page === undefined ? undefined : findPage(project, params.page);
+  const openPageId = project.activePageId;
+  const files: SavedExport[] = [];
+  const problems: string[] = [];
+  try {
+    if (page) {
+      useEditorStore.getState().setActivePage(page.id);
+    }
+    await waitForStageRefresh();
+    for (const format of new Set(formats)) {
+      const json = format === "json" ? await useEditorStore.getState().exportProjectJson() : undefined;
+      const made = format === "json" ? (json ? [json] : []) : ((await exportProvider?.(format, page ? "current" : "all")) ?? []);
+      if (made.length === 0) {
+        problems.push(`${format}: ${useEditorStore.getState().notice ?? "it did not work"}`);
+      }
+      files.push(...made);
+    }
+  } finally {
+    useEditorStore.getState().setActivePage(openPageId);
+  }
+  if (files.length === 0) {
+    throw new Error(`Nothing was exported, because:\n- ${problems.join("\n- ")}`);
+  }
+  return {
+    files: files.map((file) => `${file.where}/${file.name}${file.replaced ? " (updated)" : ""}`),
+    ...(problems.length > 0 ? { problems } : {})
+  };
+}
+
+/** Saves Claude's SVG drawing as a stand-in ("Temp - name.svg") into the folder, so add_image can place it. */
+async function addTempDrawing(params: Record<string, unknown> | undefined) {
+  requireAuto();
+  const folder = await getWritableFolder();
+  const name = String(params?.name ?? "")
+    .replace(/\.svg$/i, "")
+    .replace(/^\s*temp\s*-\s*/i, "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/[. ]+$/, "")
+    .trim()
+    .slice(0, 100);
+  if (!name) {
+    throw new Error("name is needed (what the drawing shows).");
+  }
+  const drawing = prepareSvg(params?.svg);
+  const path = await writeNewAsset(
+    folder,
+    typeof params?.folder === "string" ? params.folder : "assets",
+    `Temp - ${name}`,
+    ".svg",
+    new Blob([drawing.text], { type: "image/svg+xml" })
+  );
+  useEditorStore.setState((state) => ({ folderRevision: state.folderRevision + 1 }));
+  return {
+    file: path,
+    width: drawing.width,
+    height: drawing.height,
+    note: "Look at it with folder_image_picture, then place it with add_image or replace_image and temporary: true."
   };
 }
 

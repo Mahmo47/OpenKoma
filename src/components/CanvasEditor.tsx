@@ -55,6 +55,7 @@ import {
   isChapter
 } from "../lib/chapter";
 import { PagePictureProvider, setPagePictureProvider } from "../lib/claudeLink";
+import { waitForStageRefresh } from "../lib/stageRefresh";
 import { describeSavedExports, getActivePage, getLayoutPreview, saveExportFile, SavedExport, useEditorStore } from "../lib/store";
 import { getExportFileName } from "../lib/exportNames";
 import BubbleShape from "./BubbleShape";
@@ -67,10 +68,11 @@ type DraftRect = {
   height: number;
 };
 
+/** The exports return the files they made; when something went wrong, none (the message then says why). */
 export type CanvasEditorHandle = {
-  exportPng: (scope?: "current" | "all") => Promise<void>;
-  exportHtml: (scope: "current" | "all") => Promise<void>;
-  exportPdf: (scope?: "current" | "all") => Promise<void>;
+  exportPng: (scope?: "current" | "all") => Promise<SavedExport[]>;
+  exportHtml: (scope: "current" | "all") => Promise<SavedExport[]>;
+  exportPdf: (scope?: "current" | "all") => Promise<SavedExport[]>;
 };
 
 const ROTATION_SNAP_ANGLES = Array.from({ length: 72 }, (_value, index) => index * 5);
@@ -116,14 +118,6 @@ function snapSize(value: number, minValue: number, step = 16) {
 
 function getOrientation(width: number, height: number): "landscape" | "portrait" {
   return width >= height ? "landscape" : "portrait";
-}
-
-function waitForStageRefresh(): Promise<void> {
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => resolve());
-    });
-  });
 }
 
 const SKEW_HANDLE_RADIUS = 15;
@@ -811,9 +805,11 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             }
           }
           setNotice(`${scope === "all" ? `Exported ${pages.length} PNG pages` : "PNG export complete"}${describeSavedExports(saved)}`);
+          return saved;
         } catch (error) {
           const message = error instanceof Error ? error.message : "PNG export failed";
           setNotice(message);
+          return [];
         } finally {
           setShowPathNotes(false);
           if (useEditorStore.getState().project.activePageId !== originalPageId) {
@@ -860,9 +856,11 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
           const done = `${scope === "all" ? `Exported ${renderedPages.length} pages as standalone HTML` : "Standalone HTML export complete"}${describeSavedExports([saved])}`;
           const listed = describeToDoCounts(assetCount, temporaryCount);
           setNotice(`${done}. Hover an image to see its name${listed ? ` (${listed})` : ""}`);
+          return [saved];
         } catch (error) {
           const message = error instanceof Error ? error.message : "HTML export failed";
           setNotice(message);
+          return [];
         } finally {
           if (useEditorStore.getState().project.activePageId !== originalPageId) {
             setActivePage(originalPageId);
@@ -875,7 +873,7 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
         const pages = scope === "all" ? project.pages : [activePage];
         if (pages.length === 0) {
           setNotice("There are no exportable pages");
-          return;
+          return [];
         }
 
         const originalPageId = project.activePageId;
@@ -952,16 +950,18 @@ const CanvasEditor = forwardRef<CanvasEditorHandle>(function CanvasEditor(_props
             addMissingAssetsPages(doc, missingAssets, getLaneWidth(pages[0]), getPageSlices(pages[0])[0].height);
           }
 
-          const saved = doc ? await saveExportFile(doc.output("blob"), filename) : { inFolder: false, where: "Downloads", replaced: false };
+          const saved = doc ? [await saveExportFile(doc.output("blob"), filename)] : [];
           // Each asset counts once, even when it is used several times.
           const assetCount = groupAssetNames(missingAssets, (entry) => entry.missing).length;
           const temporaryCount = groupAssetNames(missingAssets, (entry) => entry.temporary).length;
-          const done = `${scope === "all" ? `Exported ${pages.length} pages as PDF (in page order)` : "PDF export complete"}${describeSavedExports([saved])}`;
+          const done = `${scope === "all" ? `Exported ${pages.length} pages as PDF (in page order)` : "PDF export complete"}${describeSavedExports(saved)}`;
           const listed = describeToDoCounts(assetCount, temporaryCount);
           setNotice(listed ? `${done}. Hover an image to see its name. ${listed} listed on the last page` : `${done}. Hover an image to see its name`);
+          return saved;
         } catch (error) {
           const message = error instanceof Error ? error.message : "PDF export failed";
           setNotice(message);
+          return [];
         } finally {
           setShowPathNotes(false);
           if (useEditorStore.getState().project.activePageId !== originalPageId) {

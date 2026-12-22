@@ -288,6 +288,29 @@ export async function writeBackupFile(folder: FileSystemDirectoryHandle, stem: s
   return `${folder.name}/${BACKUP_FOLDER_NAME}/${name}`;
 }
 
+/**
+ * Writes a new image into the folder's assets, in the subfolder `path` (created if needed). An existing file is never
+ * replaced: the new one then gets a number. Returns its path in the folder.
+ */
+export async function writeNewAsset(folder: FileSystemDirectoryHandle, path: string, stem: string, extension: string, blob: Blob): Promise<string> {
+  const parts = path.split("/").map((part) => part.trim()).filter(Boolean);
+  if (parts.length >= MAX_ASSET_DEPTH || parts.some((part) => isHiddenName(part) || /[\\:*?"<>|]/.test(part))) {
+    throw new Error(`"${path}" is not a folder that images can go into`);
+  }
+  if ([EXPORT_FOLDER_NAME, BACKUP_FOLDER_NAME].some((name) => name.toLowerCase() === parts[0]?.toLowerCase())) {
+    throw new Error(`images cannot go into ${parts[0]}/`);
+  }
+  let directory = folder;
+  for (const part of parts) {
+    directory = await directory.getDirectoryHandle(part, { create: true });
+  }
+  const name = await findFreeFileName(directory, stem, extension);
+  const writable = await (await directory.getFileHandle(name, { create: true })).createWritable();
+  await writable.write(blob);
+  await writable.close();
+  return [...parts, name].join("/");
+}
+
 /** A file name in the folder that is not taken yet: "name.ext", "name (2).ext", ... */
 export async function findFreeFileName(directory: FileSystemDirectoryHandle, stem: string, extension: string): Promise<string> {
   for (let index = 1; index < 1000; index += 1) {

@@ -5,6 +5,7 @@ import useImage from "use-image";
 import { ImageItem, Panel } from "../types";
 import { drawPanelPath, getImageItemBox, ImageBox } from "../lib/panelRender";
 import { shouldPreserveImageTransparency } from "../lib/imageFormat";
+import { trackLoadingImage } from "../lib/stageRefresh";
 import { isUnresolvedImageRef } from "../lib/store";
 
 const SELECTION_COLOR = "#2563eb";
@@ -29,6 +30,9 @@ export function useImageSource(item: Pick<ImageItem, "image">) {
   // Assets are drawn on the canvas (see AssetShape), so their stored picture does not need to load.
   const isAsset = item.image.placeholder !== undefined;
   const [element, status] = useImage(unresolved || isAsset ? "" : ref, "anonymous");
+  // Pictures and exports of a page wait until its images are there.
+  const isLoading = !unresolved && !isAsset && ref !== "" && status === "loading";
+  useLayoutEffect(() => (isLoading ? trackLoadingImage() : undefined), [isLoading, ref]);
   if (isAsset) {
     return { element: undefined, missing: false };
   }

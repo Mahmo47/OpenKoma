@@ -13,6 +13,8 @@ import { z } from "zod";
 
 const PORT = Number(process.env.OPENKOMA_MCP_PORT) || 5199;
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Exports of many pages, and saving a project with a lot of art, take longer. */
+const SLOW_REQUEST_TIMEOUT_MS = 10 * 60_000;
 const HELLO_TIMEOUT_MS = 5_000;
 
 const log = (...args) => console.error("[openkoma-mcp]", ...args);
@@ -124,7 +126,7 @@ function onConnection(socket) {
 }
 
 /** Sends a request to the open OpenKoma tab and waits for its answer. */
-async function askApp(method, params = {}) {
+async function askApp(method, params = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   await startListening();
   if (!wss) {
     throw new Error(
@@ -144,7 +146,7 @@ async function askApp(method, params = {}) {
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error("OpenKoma did not answer in time."));
-    }, REQUEST_TIMEOUT_MS);
+    }, timeoutMs);
     pending.set(id, { resolve, reject, timer, socket });
     socket.send(JSON.stringify({ id, method, params }));
   });
@@ -403,6 +405,94 @@ server.registerTool(
     }
   },
   (args) => run(async () => asText(await askApp("suggest_layout", args)))
+);
+
+const pageRef = z.union([z.number().int().min(1), z.string()]);
+
+server.registerTool(
+  "edit_pages",
+  {
+    title: "Change the pages",
+    description: [
+      "Adds, copies, deletes, moves, renames, resizes, or opens pages of the open project, or renames the project. Only works while the user has Auto on; it happens right away, as one undo step.",
+      "Pages are named as list_pages shows them before this call (number or name), or by the ref of a page added earlier in the same call.",
+      "Ops: add_page (name; chapter: true for a webtoon chapter, optional width; or preset A4|A3, or width and height; optional after, ref; it starts empty), duplicate_page (page, optional name, after, ref), delete_page (page), move_page (page, after), rename_page (page, name), resize_page (page, width and height or preset; a chapter takes only the width of one column), open_page (page), rename_project (name; exports are named after it).",
+      "Fill new pages with suggest_layout. If any change is invalid, nothing changes."
+    ].join(" "),
+    inputSchema: {
+      label: z.string().describe('What this does, in a few words. Names the undo step.'),
+      changes: z
+        .array(
+          z.object({
+            op: z.enum(["add_page", "duplicate_page", "delete_page", "move_page", "rename_page", "resize_page", "open_page", "rename_project"]),
+            page: pageRef.optional(),
+            after: pageRef.optional().describe('The page it goes behind, or "start". Left out: at the end (a copy: behind its original).'),
+            name: z.string().optional(),
+            chapter: z.boolean().optional(),
+            width: z.number().min(240).optional(),
+            height: z.number().min(240).optional(),
+            preset: z.enum(["A4", "A3"]).optional(),
+            ref: z.string().optional().describe("A name for the new page, for later changes in this call.")
+          })
+        )
+        .min(1)
+    }
+  },
+  (args) => run(async () => asText(await askApp("edit_pages", args)))
+);
+
+server.registerTool(
+  "undo_redo",
+  {
+    title: "Undo or redo",
+    description:
+      "Takes back the last changes in the open project, or brings them back. Only works while the user has Auto on. The steps can also be the user's own work: the answer names each one and what would come next, so check it, and undo only your own steps (\"Claude: ...\") unless the user asked for more.",
+    inputSchema: {
+      action: z.enum(["undo", "redo"]),
+      steps: z.number().int().min(1).max(50).optional().describe("How many steps (default 1).")
+    }
+  },
+  (args) => run(async () => asText(await askApp("undo_redo", args)))
+);
+
+server.registerTool(
+  "save_project",
+  {
+    title: "Save the project",
+    description:
+      "Saves the open project like the Save Project button: into its file, or as a new file in the open project folder. Only works while the user has Auto on and a project folder is open.",
+    inputSchema: {}
+  },
+  () => run(async () => asText(await askApp("save_project", {}, SLOW_REQUEST_TIMEOUT_MS)))
+);
+
+server.registerTool(
+  "export_project",
+  {
+    title: "Export the storyboard",
+    description:
+      "Exports like the Export menu, into the project folder's Export subfolder. Files from an earlier export with the same name are replaced. Only works while the user has Auto on and a project folder is open.",
+    inputSchema: {
+      formats: z.array(z.enum(["png", "pdf", "html", "json"])).min(1).describe("html: with clickable choices and image names. json: the project file, always the whole project."),
+      page: z.string().optional().describe("Page number or name to export only that page. Leave out for all pages.")
+    }
+  },
+  (args) => run(async () => asText(await askApp("export_project", args, SLOW_REQUEST_TIMEOUT_MS)))
+);
+
+server.registerTool(
+  "add_temp_drawing",
+  {
+    title: "Add a temporary drawing",
+    description:
+      'Saves an SVG drawing by you into the project folder as "Temp - <name>.svg", as a stand-in for art that is still missing. Only works while the user has Auto on and a project folder is open. It never replaces a file (a second one with the same name gets a number). Draw it in the style of the project\'s final art, with a viewBox, a transparent background for characters and props, and no scripts or links to other files. Then place it with suggest_layout (add_image or replace_image, temporary: true).',
+    inputSchema: {
+      name: z.string().describe('What it shows, in the language of the project (for example "Bauer kniend betend").'),
+      svg: z.string().describe("The complete SVG code."),
+      folder: z.string().optional().describe('Subfolder of the project folder, as in the paths of list_folder_images (default "assets").')
+    }
+  },
+  (args) => run(async () => asText(await askApp("add_temp_drawing", args)))
 );
 
 server.registerTool(

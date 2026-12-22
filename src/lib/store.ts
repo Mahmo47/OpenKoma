@@ -170,6 +170,8 @@ type EditorStore = {
   applyClaudeLayout: (input: LayoutSuggestionInput) => string | undefined;
   /** Auto mode: puts Claude's first text option into each text box right away (one undo step). Returns how many changed. */
   applyClaudeTexts: (inputs: TextSuggestionInput[]) => number;
+  /** Auto mode: takes over Claude's changes to pages and the project name (one undo step). Returns false when nothing changed. */
+  applyClaudePages: (project: Project, label: string) => boolean;
   /** Adds Claude's text suggestions (one undo step). Returns the ones that were added. */
   addTextSuggestions: (inputs: TextSuggestionInput[]) => ClaudeSuggestion[];
   acceptSuggestion: (id: string, option: number) => void;
@@ -251,9 +253,11 @@ type EditorStore = {
    * and the first save makes a new file. Returns false when the user cancels.
    */
   newProject: () => boolean;
-  saveProject: () => Promise<void>;
+  /** Returns whether it was saved; the message says why not. */
+  saveProject: () => Promise<boolean>;
   saveProjectAs: () => Promise<void>;
-  exportProjectJson: () => Promise<void>;
+  /** Returns the file it made, or undefined when it failed (the message says why). */
+  exportProjectJson: () => Promise<SavedExport | undefined>;
   importProjectJson: () => Promise<void>;
   /** Asks for a folder, shows it in the Folder view, and opens its project when there is one clear choice. */
   loadProject: () => Promise<void>;
@@ -778,19 +782,21 @@ async function openBestProjectInFolder(
 }
 
 /** Saves a project that has no file yet as a new `.openkoma.json` in the open folder. */
-async function runSaveNewJsonIntoFolder(set: EditorStoreSetter, get: EditorStoreGetter, folder: FileSystemDirectoryHandle): Promise<void> {
+async function runSaveNewJsonIntoFolder(set: EditorStoreSetter, get: EditorStoreGetter, folder: FileSystemDirectoryHandle): Promise<boolean> {
   try {
     if (!(await ensureFolderPermission(folder, true))) {
       get().setNotice(`OpenKoma may not write to ${folder.name}. Allow it when the browser asks, or use Save As`);
-      return;
+      return false;
     }
     const fileName = await findFreeFileName(folder, sanitizeDownloadFilename(get().project.name), PROJECT_JSON_EXPORT_SUFFIX);
     const handle = await folder.getFileHandle(fileName, { create: true });
     set({ projectJsonFileHandle: handle, projectFileName: fileName, projectDirectoryHandle: undefined, projectDirectoryName: undefined });
-    await runSaveImportedJsonFlow(set, get, handle);
+    const saved = await runSaveImportedJsonFlow(set, get, handle);
     void rememberFolder({ handle: folder, projectFileName: fileName });
+    return saved;
   } catch (error) {
     get().setNotice(error instanceof Error ? error.message : "Save failed");
+    return false;
   }
 }
 
@@ -807,7 +813,7 @@ function triggerBlobDownload(blob: Blob, filename: string) {
 }
 
 /** Where an export file went: the folder's Export subfolder (and whether it replaced a file there) or Downloads. */
-export type SavedExport = { inFolder: boolean; where: string; replaced: boolean };
+export type SavedExport = { name: string; inFolder: boolean; where: string; replaced: boolean };
 
 /**
  * Saves an export file: into the open folder's Export subfolder when the browser can write there (a file with the
@@ -819,13 +825,13 @@ export async function saveExportFile(blob: Blob, filename: string): Promise<Save
     const written = await writeExportFile(folder, filename, blob);
     if (written) {
       useEditorStore.setState((state) => ({ folderRevision: state.folderRevision + 1 }));
-      return { inFolder: true, where: `${folder?.name}/Export`, replaced: written === "updated" };
+      return { name: filename, inFolder: true, where: `${folder?.name}/Export`, replaced: written === "updated" };
     }
   } catch (error) {
     console.warn("Could not write the export into the folder; downloading it instead", error);
   }
   triggerBlobDownload(blob, filename);
-  return { inFolder: false, where: "Downloads", replaced: false };
+  return { name: filename, inFolder: false, where: "Downloads", replaced: false };
 }
 
 /** " (updated 3 files and added 1 in game/Export)" for export messages; empty when the files were downloaded. */
@@ -2355,7 +2361,7 @@ async function runSaveProjectFlow(
   options?: {
     forcePickDirectory?: boolean;
   }
-): Promise<void> {
+): Promise<boolean> {
   const forcePickDirectory = options?.forcePickDirectory ?? false;
   set((state) => ({
     busy: {
@@ -2380,7 +2386,7 @@ async function runSaveProjectFlow(
           ? `Directory saving is unsupported in this environment. Downloaded ${downloadFilename}, but ${materialized.unresolvedRefs.length} images could not be embedded`
           : `Directory saving is unsupported in this environment. Downloaded ${downloadFilename} with images and history embedded`
       );
-      return;
+      return true;
     }
 
     const beforeSaveState = get();
@@ -2391,7 +2397,7 @@ async function runSaveProjectFlow(
       const pickedDirectory = await pickProjectDirectory();
       if (!pickedDirectory) {
         get().setNotice(forcePickDirectory ? "Save As canceled" : "Save canceled");
-        return;
+        return false;
       }
       targetDirectory = pickedDirectory;
     }
@@ -2469,9 +2475,11 @@ async function runSaveProjectFlow(
             : `Project saved to ${targetDirectory.name}/${PROJECT_JSON_FILENAME} (history at ${HISTORY_LOG_FILENAME})`
       );
     }
+    return materialized.unresolvedRefs.length === 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : "Save failed";
     get().setNotice(message);
+    return false;
   } finally {
     set((state) => ({
       busy: {
@@ -2482,7 +2490,7 @@ async function runSaveProjectFlow(
   }
 }
 
-async function runSaveImportedJsonFlow(set: EditorStoreSetter, get: EditorStoreGetter, fileHandle: FileSystemFileHandle): Promise<void> {
+async function runSaveImportedJsonFlow(set: EditorStoreSetter, get: EditorStoreGetter, fileHandle: FileSystemFileHandle): Promise<boolean> {
   set((state) => ({
     busy: {
       ...state.busy,
@@ -2504,8 +2512,10 @@ async function runSaveImportedJsonFlow(set: EditorStoreSetter, get: EditorStoreG
     await writeJsonToFileHandle(fileHandle, materialized.document);
     set({ savedHistoryMarker: getHistoryMarker(state.historyPast) });
     get().setNotice(`Project saved to ${fileHandle.name}`);
+    return true;
   } catch (error) {
     get().setNotice(error instanceof Error ? error.message : "Project save failed");
+    return false;
   } finally {
     set((state) => ({
       busy: {
@@ -2731,6 +2741,22 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       return { ...historyState, previewSuggestion: undefined };
     });
     return count;
+  },
+
+  applyClaudePages: (project, label) => {
+    let changed = false;
+    set((state) => {
+      const isOpen = project.activePageId === state.project.activePageId;
+      const step = withHistory(state, { ...project, activePageId: state.project.activePageId }, describeClaudeStep(label));
+      if (!step && isOpen) {
+        return state;
+      }
+      changed = true;
+      // Only opening another page is not an undo step, like a click in the page list.
+      const historyState = step ? withHistory(state, project, describeClaudeStep(label)) : { project: { ...state.project, activePageId: project.activePageId } };
+      return { ...historyState, previewSuggestion: undefined, selection: undefined };
+    });
+    return changed;
   },
 
   addTextSuggestions: (inputs) => {
@@ -3856,18 +3882,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   saveProject: async () => {
     const state = get();
+    let saved: boolean;
     if (state.projectJsonFileHandle) {
       // Overwrites the project file that is open.
-      await runSaveImportedJsonFlow(set, get, state.projectJsonFileHandle);
+      saved = await runSaveImportedJsonFlow(set, get, state.projectJsonFileHandle);
     } else if (!state.projectDirectoryHandle && state.workspaceFolder?.handle) {
       // A new project while a folder is open: save it into that folder as its own file.
-      await runSaveNewJsonIntoFolder(set, get, state.workspaceFolder.handle);
+      saved = await runSaveNewJsonIntoFolder(set, get, state.workspaceFolder.handle);
     } else {
-      await runSaveProjectFlow(set, get, {
+      saved = await runSaveProjectFlow(set, get, {
         forcePickDirectory: false
       });
     }
     set((current) => ({ folderRevision: current.folderRevision + 1 }));
+    return saved;
   },
 
   saveProjectAs: async () => {
@@ -3903,8 +3931,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
           ? `Project JSON ${saved.replaced ? "updated in" : "saved to"} ${saved.where}/${filename}`
           : `Project JSON downloaded: ${filename}`
       );
+      return saved;
     } catch (error) {
       get().setNotice(error instanceof Error ? error.message : "Project JSON export failed");
+      return undefined;
     } finally {
       set((state) => ({
         busy: {

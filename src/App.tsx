@@ -5,7 +5,7 @@ import PageSidebar from "./components/PageSidebar";
 import ResizableColumns from "./components/ResizableColumns";
 import ShortcutsDialog from "./components/ShortcutsDialog";
 import Toolbar from "./components/Toolbar";
-import { startClaudeLink } from "./lib/claudeLink";
+import { setExportProvider, startClaudeLink } from "./lib/claudeLink";
 import { isLocalSite } from "./lib/site";
 import { canWriteFolders } from "./lib/workspaceFolder";
 import { getActivePage, selectHasUnsavedChanges, useEditorStore } from "./lib/store";
@@ -59,6 +59,14 @@ export default function App() {
   // Connect to the Claude MCP server when Claude Code runs it (retries quietly until then).
   useEffect(() => {
     startClaudeLink();
+    setExportProvider(async (format, scope) => {
+      const canvas = canvasEditorRef.current;
+      if (!canvas) {
+        throw new Error("The OpenKoma canvas is not ready yet");
+      }
+      return format === "png" ? canvas.exportPng(scope) : format === "html" ? canvas.exportHtml(scope) : canvas.exportPdf(scope);
+    });
+    return () => setExportProvider(null);
   }, []);
 
   // Ask before closing or reloading the tab when there are unsaved changes.
