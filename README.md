@@ -216,8 +216,7 @@ Rough feature ideas, worked through one by one (from the "OPENKOMA - Backlog" li
 3. **Untested features:** built, waiting for a test by hand.
 4. **Roadmap > Done:** tested and working, and described under "Features".
 
-1. **More Claude link tools:** today Claude cannot load image files, change font size, switch a page to webtoon mode, or make paths. Add tools for these.
-2. **Works offline and installs as an app (PWA):** the website works without internet and can be installed from the browser, like a normal app.
+1. **Works offline and installs as an app (PWA):** the website works without internet and can be installed from the browser, like a normal app.
 
 (Alternative dialogues is covered by the paths in webtoon chapters: split into a path per dialogue version.)
 
@@ -245,6 +244,27 @@ Wishes from Claude agents that worked on storyboards in OpenKoma, sorted by how 
 ## Refined features
 
 Features with a clear spec, ready to build. A feature moves to "Untested features" once it is built.
+
+### More Claude link tools
+
+Claude can also suggest real images, font sizes, webtoon mode, and paths, so it can build a whole scene from a script instead of only boxes and missing assets.
+
+- **How to use:** ask Claude Code, for example "put the guard from my folder into panel 2" or "make this page a webtoon with two answers". The changes arrive as a layout suggestion in the Claude tab, like today. Nothing changes until you press Accept, and one Ctrl+Z takes it all back.
+- **Images:** Claude can list the images of the open project folder (the same ones as in the Folder tab, with subfolders) and look at one. It can add an image to a page or panel, or replace a missing asset or a temporary image with one; the new image keeps the old one's place and size, without stretching the picture. Final art can never be replaced or removed.
+- **Font size:** Claude can set it for new and existing text boxes (8 or more, like in the inspector).
+- **Webtoon mode:** Claude can turn a page into a webtoon chapter or back, with the same scaling as the Canvas menu, and can suggest a new page that is a chapter from the start.
+- **Paths:** in a chapter, Claude can do everything the Path box does: split, set choice texts, connect panels, end a path, and reset.
+- **On the canvas:** the Before / After preview shows the real images, the new font size, the chapter, and the path lines. The list describes each change in one line.
+- **Exports:** no change. Suggestions never show in exports; accepted changes export like your own.
+- **Saving:** a waiting suggestion keeps its pictures in the project file, so it still works after reopening or without the folder. The pictures are dropped from the suggestion once it is accepted or rejected. Old project files open as before.
+- **Defaults picked:**
+  - images need an open folder; without one, Claude gets a clear message to pass on
+  - a replaced temporary image loses its Temporary mark
+  - switching webtoon mode comes first in a suggestion, and all other positions in it count on the switched page
+  - paths only work in chapters, and links that would run in a circle are refused
+- **Stages:** 1. font size and images. 2. webtoon mode and paths.
+- **Not included:** images from outside the project folder, changes without Accept, fonts and colors, replacing final art, the website (the Claude link only works locally).
+- **How to test:** open a project folder with images, ask Claude to fill a missing asset and make a text bigger, compare Before / After, Accept, then Ctrl+Z. Then ask for a webtoon chapter with a split and two choice texts, and export it as HTML.
 
 ## Untested features
 
