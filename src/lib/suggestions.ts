@@ -14,8 +14,8 @@ import type {
   TextSuggestion
 } from "../types";
 import {
-  CHAPTER_DEFAULT_WIDTH,
   convertPage,
+  createChapterPage,
   fitChapter,
   getChapterGraph,
   getContentBottom,
@@ -466,8 +466,7 @@ function getLayoutBasePage(project: Project, suggestion: LayoutSuggestion): Proj
     const after = project.pages.find((page) => page.id === suggestion.newPage?.afterPageId) ?? project.pages[project.pages.length - 1];
     const { pageId: id, name, chapter } = suggestion.newPage;
     if (chapter) {
-      const canvas = { ...createCanvasFromPreset("custom"), width: CHAPTER_DEFAULT_WIDTH };
-      return { ...createProjectPage({ id, name, canvas, withDefaultPanel: false }), kind: "chapter" };
+      return createChapterPage({ id, name, withPanel: false });
     }
     // A chapter's long canvas is no good for a normal page.
     const canvas = isChapter(after) ? createCanvasFromPreset("A4") : { ...after.canvas };

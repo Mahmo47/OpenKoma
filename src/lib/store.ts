@@ -55,9 +55,11 @@ import {
 import {
   CHAPTER_MAX_HEIGHT,
   convertPage,
+  createChapterPage,
   fitChapterHeights,
   getChapterGraph,
   getLaneAt,
+  getLaneWidth,
   getNextLanePanelBox,
   getPanelLane,
   isChapter,
@@ -3012,12 +3014,11 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   addPage: () => {
     set((state) => {
       const activePage = getActivePage(state.project);
-      const newPage = createProjectPage({
-        name: createNewPageName(state.project),
-        canvas: {
-          ...activePage.canvas
-        }
-      });
+      const name = createNewPageName(state.project);
+      // A new page is like the open one: a chapter with the same column width, or a page of the same size.
+      const newPage = isChapter(activePage)
+        ? createChapterPage({ name, width: getLaneWidth(activePage), withPanel: true })
+        : createProjectPage({ name, canvas: { ...activePage.canvas } });
 
       const nextProject: Project = {
         ...state.project,

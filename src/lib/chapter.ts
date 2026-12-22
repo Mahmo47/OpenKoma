@@ -1,6 +1,6 @@
 import type { Bubble, ChapterFlow, ImageItem, Panel, Project, ProjectPage } from "../types";
 import { getPanelCanvasPoint, getPanelLocalPoints } from "./panelGeometry";
-import { CANVAS_PRESETS } from "./project";
+import { CANVAS_PRESETS, createCanvasFromPreset, createPanel, createProjectPage } from "./project";
 
 /**
  * Webtoon chapters: pages that are one long vertical strip. Their height follows their content,
@@ -157,6 +157,16 @@ export function scalePageContent(page: ProjectPage, factor: number): ProjectPage
       tail: bubble.tail ? { x: bubble.tail.x * factor, y: bubble.tail.y * factor, width: bubble.tail.width * factor } : undefined
     }))
   };
+}
+
+/** A new webtoon chapter: empty, or with one panel at the top. Its height is fitted when it is added to the project. */
+export function createChapterPage(input: { id?: string; name: string; width?: number; withPanel: boolean }): ProjectPage {
+  const canvas = { ...createCanvasFromPreset("custom"), width: input.width ?? CHAPTER_DEFAULT_WIDTH };
+  const page: ProjectPage = {
+    ...createProjectPage({ id: input.id, name: input.name, canvas, withDefaultPanel: false }),
+    kind: "chapter"
+  };
+  return input.withPanel ? { ...page, panels: [createPanel(getNextLanePanelBox(page, 0))] } : page;
 }
 
 /** Turns a page into a webtoon chapter (800 px wide) or back into an A4 page, scaling its content to fit. */
