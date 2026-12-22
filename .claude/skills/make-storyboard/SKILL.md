@@ -49,7 +49,7 @@ Do not ask the user to approve the plan. They review the finished page.
 
 In this order:
 1. **What is already in the project folder** (`list_folder_images`): backgrounds, Vita, Gutta, Yara, Grombart, props.
-2. **Art from the game repo**, copied into `FOLDER/assets/temp/<Seite>/`. Use the `*_scherenschnitt.svg` versions, they fit the backgrounds. They have a **brown box behind the figure** that must go. Copy each one like this (it never replaces a file):
+2. **Art from the game repo**, copied into `FOLDER/assets/temp/Chapter <n>/<Seite>/`. Use the `*_scherenschnitt.svg` versions, they fit the backgrounds. They have a **brown box behind the figure** that must go. Copy each one like this (it never replaces a file):
    ```bash
    [ -e "$TO" ] || perl -0pe 's/<rect[^>]*fill="#a8604e"[^>]*\/>//' "$FROM" > "$TO"
    ```
@@ -57,11 +57,11 @@ In this order:
    - Others: `figuren/npc-pool/svg/`; `npc-pool.md` says who can play whom. Used so far: Yara = Zimmerpartnerin, Grombart = Hausmeister. Keep one drawing per character in all pages; look at the older pages before choosing a new one.
    - More characters without a role: `figuren/{lehrling,meister,erzalchemist,schmied}/svg/`
    - Backgrounds and props: `story/storyboard/* - Assets/`
-3. **Draw a new SVG only when nothing fits**: `add_temp_drawing` with folder `assets/temp/<Seite>`. It must look like the others: read `guides/artstyle.md` and open the closest existing SVG file first, then build on its gradients and shapes. Paper-cut look: warm light from behind (`#ffd9a0`, `#e8a16a`, `#9a4e44`, `#42243a`), flat dark shapes in front (`#140e10`, `#2e2024`), no outlines, glow colors only on things that matter for the game. **Never plain boxes as stand-ins.** Backgrounds: `viewBox="0 0 1560 1104"`, floor line at about 85 % of the height. Figures and props: transparent background, cropped tight.
+3. **Draw a new SVG only when nothing fits**: `add_temp_drawing` with folder `assets/temp/Chapter <n>/<Seite>`. It must look like the others: read `guides/artstyle.md` and open the closest existing SVG file first, then build on its gradients and shapes. Paper-cut look: warm light from behind (`#ffd9a0`, `#e8a16a`, `#9a4e44`, `#42243a`), flat dark shapes in front (`#140e10`, `#2e2024`), no outlines, glow colors only on things that matter for the game. **Never plain boxes as stand-ins.** Backgrounds: `viewBox="0 0 1560 1104"`, floor line at about 85 % of the height. Figures and props: transparent background, cropped tight.
    - Look at each new drawing with `folder_image_picture` and fix it before you place it.
    - **Low tokens:** `add_placeholder` with a clear German name instead of drawing.
 
-**Every image a page uses goes into `FOLDER/assets/temp/<Seite>/`** (page name as in OpenKoma, for example `assets/temp/S1 Woche 4/`), also copies of images from other folders. Copy, never move, and place the images from there.
+**Every image a page uses goes into `FOLDER/assets/temp/Chapter <n>/<Seite>/`** (page name as in OpenKoma, for example `assets/temp/Chapter 1/S1 Woche 4/`), also copies of images from other folders. Copy, never move, and place the images from there.
 
 Mark drawings and stand-ins as `temporary: true` (everything named "Temp - ..."), but not real figures from `figuren/`.
 
