@@ -262,7 +262,7 @@ Claude builds whole storyboards by itself from the scripts in the game repo. For
   - **Chapters and paths:** as today
   - **Project:** undo, redo, save, and export as PNG, PDF, HTML, or JSON
 - **Undo:** each request from Claude is one undo step with a clear name, like "Claude: built the market scene".
-- **Images that are missing:** Claude draws a simple SVG in the style of the final art (see the game's art style guide), saves it into the project folder as "Temp - name.svg", and places it marked as Temporary. When the user says that tokens are low, Claude uses missing assets instead.
+- **Art:** Claude first uses the images in the project folder, then art from the game repo (figures, NPC pool, storyboard assets), copied into the project folder. Only when nothing fits, it draws a simple SVG that looks like the existing ones (see the game's art style guide), saves it as "Temp - name.svg", and places it marked as Temporary. When the user says that tokens are low, Claude uses missing assets instead of drawing.
 - **Command:** `/make-storyboard <scene>` reads the script (storyboard text or dialogue JSON; answers become paths), plans the panels, builds one chapter, looks at the pictures, fixes mistakes, saves, exports, and stops for the user's review. "Next" goes on with the next scene.
 - **Storyboard structure:** one OpenKoma project per story chapter ("PACA - Kapitel 1"), and in it one webtoon chapter page per week. Only weeks with story get a page; a scene over several weeks shares one ("S4 Woche 2-6"). The weeks come from `docs/creative/story/game/kapitel-*.md` in the game repo
 - **Exports:** the same files as the Export menu, into the folder's `Export/`.
