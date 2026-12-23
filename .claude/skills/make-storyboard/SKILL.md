@@ -63,7 +63,7 @@ In this order:
 
 **Every image a page uses goes into `FOLDER/assets/temp/Chapter <n>/<Seite>/`** (page name as in OpenKoma, for example `assets/temp/Chapter 1/S1 Woche 4/`), also copies of images from other folders. Copy, never move, and place the images from there.
 
-Mark drawings and stand-ins as `temporary: true` (everything named "Temp - ..."), but not real figures from `figuren/`.
+Set `temporary: true` only for images that still need final art: drawings you made, changed versions of a figure (other clothes, shadow, gold), and stand-ins. **Do not go by "Temp - " in the file name.** Final art, never temporary: figures from `figuren/` and `guides/artstyle/`, and the Prolog drawings of Vita, Gutta, Zimmerpartnerin Yara, and Hausmeister Grombart (their files are called "Temp - ...", but it is the art from the game repo).
 
 ## 5. Build the page
 
