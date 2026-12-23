@@ -239,6 +239,10 @@ export function measureImageHoverAreas(stage: Konva.Stage, page: ProjectPage, ba
   // All parts are hidden while measuring (not only the other images), so borders and text never count as the image.
   return drawPartsOneByOne(stage, collectPageParts(stage, page, band), (part, rect) => {
     const scale = Math.min(1, MEASURE_SIZE / Math.max(rect.width, rect.height));
+    // A strip thinner than one pixel (an image cut off at a page border) has nothing to hover, and drawing it would fail.
+    if (rect.width * scale < 1 || rect.height * scale < 1) {
+      return null;
+    }
     const canvas = stage.toCanvas({ ...rect, x: rect.x - shiftX, y: rect.y - shiftY, pixelRatio: scale });
     const context = canvas.getContext("2d");
     if (!context || canvas.width === 0 || canvas.height === 0) {

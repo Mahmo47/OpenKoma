@@ -27,8 +27,16 @@ function getImageSizeFromUrl(url: string): Promise<{ naturalWidth: number; natur
   });
 }
 
+/**
+ * Copies a file into memory. A link to a file on disk stops working as soon as the file is changed, moved, or deleted:
+ * the image would still show, but the project could not be saved anymore.
+ */
+export async function readIntoMemory(file: File): Promise<Blob> {
+  return new Blob([await file.arrayBuffer()], { type: file.type });
+}
+
 export async function uploadLocalImage(file: File): Promise<ImageResponse> {
-  const objectUrl = URL.createObjectURL(file);
+  const objectUrl = URL.createObjectURL(await readIntoMemory(file));
   const mimeType = file.type?.trim() || undefined;
   const preserveTransparency = supportsTransparentPixelsMimeType(mimeType) || supportsTransparentPixelsRef(file.name);
 

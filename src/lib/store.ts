@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import { applyPatch, compare, type Operation } from "fast-json-patch";
-import { uploadLocalImage } from "./imageImport";
+import { readIntoMemory, uploadLocalImage } from "./imageImport";
 import { isLocalSite } from "./site";
 import {
   DEFAULT_BUBBLE_TEXT_COLOR,
@@ -944,7 +944,7 @@ async function readBlobFromDirectoryByPath(
     const folder = directories.length > 0 ? await getDirectoryBySegments(root, directories, false) : root;
     const fileHandle = await folder.getFileHandle(fileName, { create: false });
     const file = await fileHandle.getFile();
-    return file;
+    return await readIntoMemory(file);
   } catch {
     return null;
   }
@@ -1510,14 +1510,37 @@ async function materializeProjectAssetsForFileExport(
     replacement.set(ref, await blobToDataUrl(blob));
   }
 
+  // An unreadable image that is only in the undo steps must not stop the project from being saved: the file then has no undo steps.
+  const layoutRefs = new Set<string>();
+  collectImageOriginalRefs(baseDocument.layout, layoutRefs);
+  const historyRefs = new Set<string>();
+  collectImageOriginalRefs(baseDocument.history, historyRefs);
+  const historyIsReadable = !unresolvedRefs.some((ref) => historyRefs.has(ref));
+
   return {
     document: {
       ...baseDocument,
       layout: mapImageOriginalRefs(baseDocument.layout, replacement),
-      history: mapImageOriginalRefs(baseDocument.history, replacement)
+      history: historyIsReadable ? mapImageOriginalRefs(baseDocument.history, replacement) : { past: [], future: [] }
     },
-    unresolvedRefs
+    unresolvedRefs: unresolvedRefs.filter((ref) => layoutRefs.has(ref))
   };
+}
+
+/** Says which images on the pages could not be read, so the user can replace them. */
+function describeUnreadableImages(project: Project, refs: string[]): string {
+  const unreadable = new Set(refs);
+  const names = new Set<string>();
+  for (const page of project.pages) {
+    for (const item of [...page.images, ...page.panels.flatMap((panel) => panel.images)]) {
+      if (unreadable.has(item.image.original.trim())) {
+        names.add(`${item.name} (${page.name})`);
+      }
+    }
+  }
+  const shown = [...names].slice(0, 5).join(", ");
+  const more = names.size > 5 ? `, and ${names.size - 5} more` : "";
+  return `Not saved: these images can no longer be read: ${shown}${more}. Replace them with their files, then save again`;
 }
 
 function appendTransientObjectUrl(urls: string[], url: string): string[] {
@@ -2506,7 +2529,7 @@ async function runSaveImportedJsonFlow(set: EditorStoreSetter, get: EditorStoreG
       state.projectDirectoryHandle
     );
     if (materialized.unresolvedRefs.length > 0) {
-      throw new Error(`${materialized.unresolvedRefs.length} image assets could not be embedded in the JSON file`);
+      throw new Error(describeUnreadableImages(state.project, materialized.unresolvedRefs));
     }
 
     await writeJsonToFileHandle(fileHandle, materialized.document);
@@ -3921,7 +3944,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
         state.projectDirectoryHandle
       );
       if (materialized.unresolvedRefs.length > 0) {
-        throw new Error(`${materialized.unresolvedRefs.length} image assets could not be embedded in the JSON file`);
+        throw new Error(describeUnreadableImages(state.project, materialized.unresolvedRefs));
       }
 
       const filename = createProjectDownloadFilename(state.project.name);
