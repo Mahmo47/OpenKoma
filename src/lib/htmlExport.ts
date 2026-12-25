@@ -209,7 +209,7 @@ export function renderPagePieces(stage: Konva.Stage, page: ProjectPage, band?: P
   const pieces = drawPartsOneByOne(stage, collectPageParts(stage, page, band), (part, rect) => ({
     kind: part.kind,
     rect,
-    dataUrl: stage.toDataURL({ ...rect, x: rect.x - shiftX, y: rect.y - shiftY, pixelRatio: PIECE_PIXEL_RATIO, mimeType: "image/png" }),
+    dataUrl: getPictureUrl(stage.toCanvas({ ...rect, x: rect.x - shiftX, y: rect.y - shiftY, pixelRatio: PIECE_PIXEL_RATIO })),
     hover: part.hover
   }));
 
@@ -220,6 +220,36 @@ export function renderPagePieces(stage: Konva.Stage, page: ProjectPage, band?: P
     background: typeof background?.fill() === "string" ? (background.fill() as string) : "#ffffff",
     pieces
   };
+}
+
+/** True when a pixel is partly see-through (soft edges, shadows, glow). Fully clear pixels do not count. */
+function hasSoftPixels(canvas: HTMLCanvasElement): boolean {
+  const data = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+  if (!data) {
+    return true;
+  }
+  for (let index = 3; index < data.length; index += 4) {
+    if (data[index] !== 0 && data[index] !== 255) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * A drawn part as a picture for the page, with exactly the drawn pixels: lossless WebP (about half the size of PNG)
+ * where that is possible, otherwise PNG. Partly see-through pixels come back slightly different from WebP, so those
+ * pictures stay PNG. Some browsers only make lossy WebP, so the file's header must say it is lossless ("VP8L").
+ */
+function getPictureUrl(canvas: HTMLCanvasElement): string {
+  if (canvas.width > 0 && canvas.height > 0 && !hasSoftPixels(canvas)) {
+    const prefix = "data:image/webp;base64,";
+    const webp = canvas.toDataURL("image/webp", 1);
+    if (webp.startsWith(prefix) && atob(webp.slice(prefix.length, prefix.length + 1024)).includes("VP8L")) {
+      return webp;
+    }
+  }
+  return canvas.toDataURL("image/png");
 }
 
 /** Where an image can be hovered on the page, and the name to show. */
@@ -278,34 +308,51 @@ export function measureImageHoverAreas(stage: Konva.Stage, page: ProjectPage, ba
 
 const percent = (value: number, total: number) => `${((100 * value) / total).toFixed(4)}%`;
 
-function renderPiece(piece: HtmlPiece, page: { width: number; height: number }): string {
+/** The pictures already in the document, with their number: each one is stored once, however often it is used. */
+type PictureNumbers = Map<string, number>;
+
+/**
+ * The first use of a picture holds its data (`src`); every later use only names its number (`data-same`), and the
+ * page's script fills it in when the page opens.
+ */
+function renderPictureSource(dataUrl: string, pictures: PictureNumbers): string {
+  const known = pictures.get(dataUrl);
+  if (known !== undefined) {
+    return `data-same="${known}"`;
+  }
+  pictures.set(dataUrl, pictures.size);
+  return `data-picture="${pictures.size - 1}" src="${dataUrl}"`;
+}
+
+function renderPiece(piece: HtmlPiece, page: { width: number; height: number }, pictures: PictureNumbers): string {
   const style = [
     `left:${percent(piece.rect.x, page.width)}`,
     `top:${percent(piece.rect.y, page.height)}`,
     `width:${percent(piece.rect.width, page.width)}`,
     `height:${percent(piece.rect.height, page.height)}`
   ].join(";");
+  const source = renderPictureSource(piece.dataUrl, pictures);
   const hover = piece.hover;
   if (!hover) {
-    return `<img class="piece ${piece.kind}" style="${style}" src="${piece.dataUrl}" alt="">`;
+    return `<img class="piece ${piece.kind}" style="${style}" ${source} alt="">`;
   }
   const label = getHoverLabel(hover);
   const status = hover.missing ? " missing" : hover.temporary ? " temporary" : "";
-  return `<img class="piece image${status}" style="${style}" src="${piece.dataUrl}" alt="${escapeHtml(label)}" data-name="${escapeHtml(label)}">`;
+  return `<img class="piece image${status}" style="${style}" ${source} alt="${escapeHtml(label)}" data-name="${escapeHtml(label)}">`;
 }
 
 /**
  * A chapter with paths: a reader that shows one path at a time (choose at each split), and a "Show all paths" view
  * with every column side by side. The reader is built by the page's script from copies of the columns.
  */
-function renderPathsSection(page: HtmlPage, paths: HtmlPaths, index: number, name: string, hidden: string): string {
+function renderPathsSection(page: HtmlPage, paths: HtmlPaths, index: number, name: string, hidden: string, pictures: PictureNumbers): string {
   const laneSize = { width: paths.laneWidth, height: page.height };
   const strips = paths.lanes
     .map((pieces, lane) => {
       const left = lane * (paths.laneWidth + paths.laneGap);
       const style = `left:${percent(left, page.width)};width:${percent(paths.laneWidth, page.width)};top:0;height:100%;background:${escapeHtml(page.background)}`;
       return `<div class="strip" style="${style}">
-      ${pieces.map((piece) => renderPiece(piece, laneSize)).join("\n      ")}
+      ${pieces.map((piece) => renderPiece(piece, laneSize, pictures)).join("\n      ")}
     </div>`;
     })
     .join("\n    ");
@@ -346,6 +393,7 @@ export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): stri
   const title = escapeHtml(projectName);
   // With webtoon chapters, the document shows one page or chapter at a time, picked in a button bar at the top.
   const tabbed = pages.some((page) => page.chapter);
+  const pictures: PictureNumbers = new Map();
   const pageMarkup = pages
     .map((page, index) => {
       const name = escapeHtml(page.name || `Page ${index + 1}`);
@@ -355,12 +403,12 @@ export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): stri
       const sheetStyle = `aspect-ratio:${page.width} / ${page.height};width:${baseWidth}px;background:${escapeHtml(page.background)}`;
       const hidden = tabbed && index > 0 ? " hidden" : "";
       if (page.paths) {
-        return renderPathsSection(page, page.paths, index, name, hidden);
+        return renderPathsSection(page, page.paths, index, name, hidden, pictures);
       }
       return `<section class="page${page.chapter ? " chapter" : ""}" id="page-${index + 1}"${hidden}>
   <h2>${name}</h2>
   <div class="sheet" style="${sheetStyle}" role="img" aria-label="${name}">
-    ${page.pieces.map((piece) => renderPiece(piece, page)).join("\n    ")}
+    ${page.pieces.map((piece) => renderPiece(piece, page, pictures)).join("\n    ")}
   </div>
 </section>`;
     })
@@ -430,6 +478,10 @@ export function renderHtmlDocument(projectName: string, pages: HtmlPage[]): stri
   </main>
   <div id="tip"></div>
   <script>
+    // Each picture is stored once in this file. Places that show it again get it from the first one.
+    const pictures = {};
+    document.querySelectorAll("img[data-picture]").forEach((img) => { pictures[img.dataset.picture] = img.getAttribute("src"); });
+    document.querySelectorAll("img[data-same]").forEach((img) => { img.src = pictures[img.dataset.same]; });
     // The button bar (projects with chapters) shows one page or chapter at a time.
     document.querySelectorAll(".tabs button").forEach((button) => {
       button.addEventListener("click", () => {
